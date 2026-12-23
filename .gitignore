@@ -1,0 +1,23 @@
+# Virtual environments & Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Compiled binaries
+*.so
+*.o
+
+# Models, datasets & large artifacts
+models/
+data/
+*.smoe
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
