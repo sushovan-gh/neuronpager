@@ -95,6 +95,7 @@ static inline float silu_f(float v) {
 // out_blk_scores: [K, blocks_per_expert] (router_prob[k] * L2_norm(g_block))
 void q4_gate_score_batch(
     const uint8_t *gate_base,
+    const float *alpha_base,
     int I,
     int H,
     int K,
@@ -119,10 +120,12 @@ void q4_gate_score_batch(
         out_g[(size_t)k * I + n] = silu_f(dot);
     }
 
-    // Compute per-block L2 importance scores weighted by router_probs[k]
+    // Compute per-block L2 importance scores weighted by router_probs[k] and neuron alpha (||W_down|| * u_rms)
     for (int k = 0; k < K; k++) {
         float p = router_probs[k];
+        int e = expert_ids[k];
         const float *gk = out_g + (size_t)k * I;
+        const float *ak = alpha_base ? (alpha_base + (size_t)e * I) : NULL;
         float *sk = out_blk_scores + (size_t)k * blocks_per_expert;
         for (int b = 0; b < blocks_per_expert; b++) {
             int n0 = b * neurons_per_block;
@@ -130,7 +133,8 @@ void q4_gate_score_batch(
             if (n1 > I) n1 = I;
             float sq = 0.0f;
             for (int n = n0; n < n1; n++) {
-                sq += gk[n] * gk[n];
+                float w = ak ? (gk[n] * ak[n]) : gk[n];
+                sq += w * w;
             }
             sk[b] = p * sqrtf(sq);
         }

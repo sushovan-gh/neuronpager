@@ -26,7 +26,7 @@ def _load_lib() -> ctypes.CDLL:
     c_f32_p = ctypes.POINTER(ctypes.c_float)
 
     lib.q4_gate_score_batch.argtypes = [
-        c_u8_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        c_u8_p, c_f32_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
         c_i32_p, c_f32_p, c_f32_p,
         ctypes.c_int, ctypes.c_int,
         c_f32_p, c_f32_p,

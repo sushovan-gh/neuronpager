@@ -1,6 +1,5 @@
-"""End-to-end OLMoE streaming runtime supporting Whole-Expert O_DIRECT and SubExpert-SSD."""
+"""End-to-end OLMoE streaming runtime supporting Whole-Expert O_DIRECT and SubExpert-SSD v2."""
 import ctypes
-import os
 import resource
 from pathlib import Path
 from typing import Literal
@@ -11,7 +10,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file
 from transformers import AutoConfig, AutoTokenizer, OlmoeForCausalLM
+from transformers.models.olmoe.modeling_olmoe import OlmoeRotaryEmbedding
 
+from .calibrate import solve_adaptive_budgets
 from .format import SmoeLayout
 from .native import LIB
 
@@ -26,7 +27,6 @@ def read_proc_io() -> dict[str, int]:
 
 
 def get_peak_rss_mb() -> float:
-    # ru_maxrss is in KiB on Linux
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
@@ -48,14 +48,14 @@ class SubExpertMoELayer(nn.Module):
         self,
         layer_idx: int,
         router_weight: torch.Tensor,
-        gate_q4: np.ndarray,  # [E, I * row_bytes] uint8 in RAM
+        gate_q4: np.ndarray,
+        alpha_f32: np.ndarray | None,
         fd: int,
         layout: SmoeLayout,
         scratch_ptr: int,
         stats: SmoeStats,
         mode: Literal["whole_expert", "subexpert"] = "subexpert",
-        keep_ratio: float = 0.35,
-        dense_early_layers: int = 2,
+        keep_ratio: float = 0.50,
     ):
         super().__init__()
         self.layer_idx = layer_idx
@@ -63,13 +63,13 @@ class SubExpertMoELayer(nn.Module):
         with torch.no_grad():
             self.gate.weight.copy_(router_weight.float())
         self.gate_q4 = np.ascontiguousarray(gate_q4)
+        self.alpha_f32 = np.ascontiguousarray(alpha_f32, dtype=np.float32) if alpha_f32 is not None else None
         self.fd = fd
         self.layout = layout
         self.scratch_ptr = scratch_ptr
         self.stats = stats
         self.mode = mode
         self.keep_ratio = keep_ratio
-        self.dense_early_layers = dense_early_layers
 
         K = layout.top_k
         I = layout.intermediate_size
@@ -78,7 +78,6 @@ class SubExpertMoELayer(nn.Module):
         self._blk_scores = np.empty((K, B), dtype=np.float32)
         self._y_buf = np.empty((layout.hidden_size,), dtype=np.float32)
 
-        # Preallocated selection arrays
         max_sel = K * B
         self._sel_slot = np.empty((max_sel,), dtype=np.int32)
         self._sel_offset = np.empty((max_sel,), dtype=np.int64)
@@ -87,13 +86,18 @@ class SubExpertMoELayer(nn.Module):
         self._exp_offsets = np.empty((K,), dtype=np.int64)
 
         self._gate_ptr = self.gate_q4.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        self._alpha_ptr = (
+            self.alpha_f32.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            if self.alpha_f32 is not None
+            else ctypes.POINTER(ctypes.c_float)()
+        )
         self._scratch_c = ctypes.cast(self.scratch_ptr, ctypes.POINTER(ctypes.c_uint8))
 
     def forward(self, hidden_states: torch.Tensor):
         orig_dtype = hidden_states.dtype
         batch_size, seq_len, H = hidden_states.shape
         flat_x = hidden_states.reshape(-1, H).float()
-        router_logits = self.gate(flat_x)  # [T, E]
+        router_logits = self.gate(flat_x)
         routing_weights = F.softmax(router_logits, dim=-1, dtype=torch.float32)
         top_probs, top_indices = torch.topk(routing_weights, self.layout.top_k, dim=-1)
 
@@ -108,7 +112,7 @@ class SubExpertMoELayer(nn.Module):
         prob_np = np.ascontiguousarray(top_probs.detach().cpu().numpy(), dtype=np.float32)
         out_np = np.empty((T, H), dtype=np.float32)
 
-        use_whole = (self.mode == "whole_expert") or (self.layer_idx < self.dense_early_layers) or (self.keep_ratio >= 0.999)
+        use_whole = (self.mode == "whole_expert") or (self.keep_ratio >= 0.999)
         total_blks = K * B
         k_keep = max(1, min(total_blks, int(round(total_blks * self.keep_ratio))))
 
@@ -119,6 +123,7 @@ class SubExpertMoELayer(nn.Module):
 
             LIB.q4_gate_score_batch(
                 self._gate_ptr,
+                self._alpha_ptr,
                 I,
                 H,
                 K,
@@ -152,9 +157,7 @@ class SubExpertMoELayer(nn.Module):
                 self.stats.blocks_read += total_blks
             else:
                 flat_scores = self._blk_scores.reshape(-1)
-                # Fast O(N) top-k selection via argpartition
                 top_flat = np.argpartition(flat_scores, total_blks - k_keep)[total_blks - k_keep :]
-                # Sort by disk offset for NVMe locality
                 slots = top_flat // B
                 blks = top_flat % B
                 offs = np.empty((k_keep,), dtype=np.int64)
@@ -199,8 +202,7 @@ class SubExpertMoELayer(nn.Module):
         if self.layer_idx == 0:
             self.stats.tokens_processed += T
 
-        out_t = torch.from_numpy(out_np).reshape(batch_size, seq_len, H).to(orig_dtype)
-        return out_t
+        return torch.from_numpy(out_np).reshape(batch_size, seq_len, H).to(orig_dtype)
 
 
 class SubExpertEngine:
@@ -210,8 +212,7 @@ class SubExpertEngine:
         self,
         smoe_dir: str,
         mode: Literal["whole_expert", "subexpert"] = "subexpert",
-        keep_ratio: float = 0.35,
-        dense_early_layers: int = 2,
+        keep_ratio: float = 0.50,
         use_direct: bool = True,
     ):
         self.smoe_dir = Path(smoe_dir)
@@ -221,18 +222,24 @@ class SubExpertEngine:
             raise OSError(f"Failed to open {self.smoe_dir / 'experts.smoe'} with O_DIRECT={use_direct}")
 
         self.stats = SmoeStats()
-        # Allocate single reusable 4096-aligned scratch buffer (K * expert_bytes ≈ 19.4 MB for OLMoE)
         scratch_bytes = self.layout.top_k * self.layout.expert_bytes
         self.scratch_ptr = LIB.smoe_alloc_aligned(scratch_bytes)
         if not self.scratch_ptr:
             raise MemoryError("Failed to allocate aligned scratch buffer")
 
-        # Load Q4_0 W_gate index into RAM (~1.15 GB for OLMoE)
-        layer_gate_bytes = self.layout.num_experts * self.layout.intermediate_size * self.layout.row_bytes
         gates_flat = np.fromfile(str(self.smoe_dir / "gates_q4.bin"), dtype=np.uint8)
-        gates_per_layer = gates_flat.reshape(self.layout.num_layers, self.layout.num_experts, self.layout.intermediate_size * self.layout.row_bytes)
+        gates_per_layer = gates_flat.reshape(
+            self.layout.num_layers, self.layout.num_experts, self.layout.intermediate_size * self.layout.row_bytes
+        )
 
-        # Build skeleton OlmoeForCausalLM on meta device, then materialize ONLY non-expert weights in BF16 (~0.58 GB)
+        alpha_path = self.smoe_dir / "alpha_f32.bin"
+        if alpha_path.exists():
+            alphas_per_layer = np.fromfile(str(alpha_path), dtype=np.float32).reshape(
+                self.layout.num_layers, self.layout.num_experts, self.layout.intermediate_size
+            )
+        else:
+            alphas_per_layer = None
+
         cfg = AutoConfig.from_pretrained(str(self.smoe_dir))
         self.tokenizer = AutoTokenizer.from_pretrained(str(self.smoe_dir))
         non_expert_sd = load_file(str(self.smoe_dir / "non_expert.safetensors"))
@@ -240,7 +247,6 @@ class SubExpertEngine:
         with torch.device("meta"):
             model = OlmoeForCausalLM(cfg)
 
-        # Replace every layer's MLP with our SubExpertMoELayer BEFORE materializing remaining weights
         self.moe_layers: list[SubExpertMoELayer] = []
         for L in range(self.layout.num_layers):
             rw = non_expert_sd.pop(f"model.layers.{L}.mlp.gate.weight")
@@ -248,31 +254,38 @@ class SubExpertEngine:
                 layer_idx=L,
                 router_weight=rw,
                 gate_q4=gates_per_layer[L],
+                alpha_f32=alphas_per_layer[L] if alphas_per_layer is not None else None,
                 fd=self.fd,
                 layout=self.layout,
                 scratch_ptr=self.scratch_ptr,
                 stats=self.stats,
                 mode=mode,
                 keep_ratio=keep_ratio,
-                dense_early_layers=dense_early_layers,
             )
             model.model.layers[L].mlp = moe
             self.moe_layers.append(moe)
 
-        # Load remaining non-expert weights (embeddings, attention, norms, lm_head) directly via assign=True
-        missing, unexpected = model.load_state_dict(non_expert_sd, strict=False, assign=True)
-        # Re-init rotary_emb buffers on CPU (meta device had uninitialized inv_freq)
-        if hasattr(model.model, "rotary_emb"):
-            from transformers.models.olmoe.modeling_olmoe import OlmoeRotaryEmbedding
-            model.model.rotary_emb = OlmoeRotaryEmbedding(config=cfg)
+        model.load_state_dict(non_expert_sd, strict=False, assign=True)
+        model.model.rotary_emb = OlmoeRotaryEmbedding(config=cfg)
         model.eval()
         self.model = model
 
-    def set_config(self, mode: Literal["whole_expert", "subexpert"], keep_ratio: float, dense_early_layers: int):
+    def set_uniform(self, mode: Literal["whole_expert", "subexpert"], keep_ratio: float):
         for m in self.moe_layers:
             m.mode = mode
             m.keep_ratio = keep_ratio
-            m.dense_early_layers = dense_early_layers
+
+    def set_adaptive(self, target_avg_keep: float) -> list[float]:
+        assert "eval_ratios" in self.meta and "layer_errs" in self.meta, "Model .smoe header lacks calibration curves"
+        ratios = solve_adaptive_budgets(
+            np.array(self.meta["eval_ratios"], dtype=np.float32),
+            np.array(self.meta["layer_errs"], dtype=np.float32),
+            target_avg_keep=target_avg_keep,
+        )
+        for m, r in zip(self.moe_layers, ratios):
+            m.mode = "subexpert"
+            m.keep_ratio = r
+        return ratios
 
     def close(self):
         if getattr(self, "fd", -1) >= 0:
