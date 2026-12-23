@@ -1,0 +1,58 @@
+{
+  "name": "C99 Q8-Attn SubExpert Adaptive k=0.50 (cache=900MB)",
+  "mode": "subexpert",
+  "keep": 0.5,
+  "cache_mb": 900,
+  "decode_tps_mean": 7.982461596641862,
+  "decode_tps_std": 0.6595423654609405,
+  "ttft_ms_mean": 4666.178546805168,
+  "ttft_ms_std": 1355.9276862793952,
+  "rss_mb_max": 8122.51953125,
+  "ssd_mb_per_tok_mean": 156.0538480392157,
+  "ssd_mb_per_tok_std": 12.721925465127079,
+  "hit_rate_pct_mean": 52.684071089114056,
+  "breakdown_ms_per_tok": {
+    "attn": 28.74557996654938,
+    "router": 1.5832567763030894,
+    "gate_q4": 12.11696955615052,
+    "moe_ssd": 76.28191451306967,
+    "lm_head": 7.230085399271189
+  },
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 8.665763458406182,
+      "ttft_ms": 3443.9669539860915,
+      "ssd_mb_per_tok": 138.5985294117647,
+      "hit_rate_pct": 57.97656868318675
+    },
+    {
+      "tag": "math",
+      "decode_tps": 7.849409498634821,
+      "ttft_ms": 4046.4468490099534,
+      "ssd_mb_per_tok": 173.04460784313724,
+      "hit_rate_pct": 47.53242892760667
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 6.955861539463967,
+      "ttft_ms": 6676.348006003536,
+      "ssd_mb_per_tok": 154.3844362745098,
+      "hit_rate_pct": 53.19024103861746
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 8.010853815236013,
+      "ttft_ms": 5425.083769019693,
+      "ssd_mb_per_tok": 162.06813725490196,
+      "hit_rate_pct": 50.86052309876007
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 8.430419671468329,
+      "ttft_ms": 3739.0471560065635,
+      "ssd_mb_per_tok": 152.17352941176472,
+      "hit_rate_pct": 53.86059369739937
+    }
+  ]
+}

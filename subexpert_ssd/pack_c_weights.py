@@ -1,4 +1,6 @@
-"""Pack non-expert weights into non_expert_q4a.bin (Q4_0 q/k/v/o matching llama.cpp Q4_0, Q8_0 embed & lm_head)."""
+"""Pack non-expert weights into non_expert_parity.bin matching llama.cpp Qwen3-30B-A3B Q4_0 GGUF tensor precision:
+  q_proj/v_proj/o_proj = Q4_0, k_proj = Q8_0, embed_tokens = Q8_0 (>= Q4_0), lm_head = Q8_0 (>= Q6_K), router/norms = F32.
+"""
 import argparse
 import json
 import os
@@ -36,9 +38,9 @@ def pack_non_expert(smoe_dir: str) -> None:
     eps, theta = float(cfg["rms_norm_eps"]), float(cfg["rope_theta"])
     norm_topk = 1 if cfg.get("norm_topk_prob", True) else 0
 
-    out_path = d / "non_expert_q4a.bin"
+    out_path = d / "non_expert_parity.bin"
     with safe_open(str(d / "non_expert.safetensors"), framework="pt", device="cpu") as sf, open(out_path, "wb") as f:
-        hdr = struct.pack("<8s10i2f8x", b"SMNE0002", V, H, L, n_heads, n_kv, head_dim, E, top_k, I, norm_topk, eps, theta)
+        hdr = struct.pack("<8s10i2f8x", b"SMNE0003", V, H, L, n_heads, n_kv, head_dim, E, top_k, I, norm_topk, eps, theta)
         f.write(hdr)
 
         def get_f32(name: str) -> np.ndarray:
@@ -55,7 +57,7 @@ def pack_non_expert(smoe_dir: str) -> None:
             f.write(np.ascontiguousarray(get_f32(f"model.layers.{i}.self_attn.k_norm.weight"), dtype=np.float32).tobytes())
             f.write(np.ascontiguousarray(get_f32(f"model.layers.{i}.mlp.gate.weight"), dtype=np.float32).tobytes())
             f.write(quantize_q4_0_rows(get_f32(f"model.layers.{i}.self_attn.q_proj.weight")).tobytes())
-            f.write(quantize_q4_0_rows(get_f32(f"model.layers.{i}.self_attn.k_proj.weight")).tobytes())
+            f.write(quantize_q8_0_rows(get_f32(f"model.layers.{i}.self_attn.k_proj.weight")).tobytes())
             f.write(quantize_q4_0_rows(get_f32(f"model.layers.{i}.self_attn.v_proj.weight")).tobytes())
             f.write(quantize_q4_0_rows(get_f32(f"model.layers.{i}.self_attn.o_proj.weight")).tobytes())
 

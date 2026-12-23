@@ -141,21 +141,25 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
     e->max_seq = max_seq;
     for (int i = 0; i < 128; i++) e->layer_keep[i] = 0.35f;
 
-    // Prefer non_expert_q8.bin if present unless env SMOE_Q4_ATTN=1
+    // Default: non_expert_parity.bin (SMNE0003: q/v/o=Q4_0, k=Q8_0, matching llama.cpp GGUF!)
+    // Override with SMOE_Q8_ATTN=1 to load non_expert_q8.bin (SMNE0001: all Q8_0)
     char path[1024];
-    const char *q4_env = getenv("SMOE_Q4_ATTN");
-    int want_q4 = (q4_env && q4_env[0] == '1');
-    snprintf(path, sizeof(path), "%s/%s", smoe_dir, want_q4 ? "non_expert_q4a.bin" : "non_expert_q8.bin");
+    const char *q8_env = getenv("SMOE_Q8_ATTN");
+    int want_q8 = (q8_env && q8_env[0] == '1');
+    snprintf(path, sizeof(path), "%s/%s", smoe_dir, want_q8 ? "non_expert_q8.bin" : "non_expert_parity.bin");
     FILE *f = fopen(path, "rb");
     if (!f) {
-        snprintf(path, sizeof(path), "%s/non_expert_q4a.bin", smoe_dir);
+        snprintf(path, sizeof(path), "%s/non_expert_q8.bin", smoe_dir);
         f = fopen(path, "rb");
         if (!f) { free(e); return NULL; }
     }
 
     char magic[8]; int ints[10]; float floats[2];
     read_exact(f, magic, 8);
-    e->attn_is_q8 = (memcmp(magic, "SMNE0001", 8) == 0) ? 1 : 0;
+    // attn_is_q8: 1 = all Q8_0 (SMNE0001), 2 = parity q/v/o=Q4_0 & k=Q8_0 (SMNE0003), 0 = all Q4_0 (SMNE0002)
+    if (memcmp(magic, "SMNE0001", 8) == 0) e->attn_is_q8 = 1;
+    else if (memcmp(magic, "SMNE0003", 8) == 0) e->attn_is_q8 = 2;
+    else e->attn_is_q8 = 0;
     read_exact(f, ints, sizeof(ints));
     read_exact(f, floats, sizeof(floats));
     fseek(f, 0, SEEK_END);
@@ -175,8 +179,9 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
     size_t q8_h = (size_t)(e->H >> 5) * 34;
     size_t q4_h = (size_t)(e->H >> 5) * 18;
     int q_dim = e->n_heads * e->head_dim, kv_dim = e->n_kv * e->head_dim;
-    size_t attn_h = e->attn_is_q8 ? q8_h : q4_h;
-    size_t attn_qdim = (size_t)(q_dim >> 5) * (e->attn_is_q8 ? 34 : 18);
+    size_t attn_h = (e->attn_is_q8 == 1) ? q8_h : q4_h;
+    size_t attn_k_h = (e->attn_is_q8 >= 1) ? q8_h : q4_h;
+    size_t attn_qdim = (size_t)(q_dim >> 5) * ((e->attn_is_q8 == 1) ? 34 : 18);
 
     e->embed_q8 = p; p += (size_t)e->V * q8_h;
     e->final_norm = (float *)p; p += (size_t)e->H * sizeof(float);
@@ -190,7 +195,7 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
         e->layers[l].k_norm    = (float *)p; p += (size_t)e->head_dim * sizeof(float);
         e->layers[l].router    = (float *)p; p += (size_t)e->E * e->H * sizeof(float);
         e->layers[l].q_proj    = p; p += (size_t)q_dim * attn_h;
-        e->layers[l].k_proj    = p; p += (size_t)kv_dim * attn_h;
+        e->layers[l].k_proj    = p; p += (size_t)kv_dim * attn_k_h;
         e->layers[l].v_proj    = p; p += (size_t)kv_dim * attn_h;
         e->layers[l].o_proj    = p; p += (size_t)e->H * attn_qdim;
     }
@@ -282,8 +287,9 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
     int q_dim = n_heads * hd, kv_dim = n_kv * hd, kv_mul = n_heads / n_kv;
     size_t q8_h = (size_t)(H >> 5) * 34;
     size_t q4_h = (size_t)(H >> 5) * 18;
-    size_t attn_h = e->attn_is_q8 ? q8_h : q4_h;
-    size_t attn_qdim = (size_t)(q_dim >> 5) * (e->attn_is_q8 ? 34 : 18);
+    size_t attn_h = (e->attn_is_q8 == 1) ? q8_h : q4_h;
+    size_t attn_k_h = (e->attn_is_q8 >= 1) ? q8_h : q4_h;
+    size_t attn_qdim = (size_t)(q_dim >> 5) * ((e->attn_is_q8 == 1) ? 34 : 18);
     size_t q4_layer_bytes = (size_t)e->E * e->I * q4_h;
 
     q8_0_dequant_row(e->embed_q8 + (size_t)token_id * q8_h, e->x, H);
@@ -301,18 +307,25 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
         rms_norm(e->x, lw->in_norm, e->xb, H, e->eps);
 
         int total_qkv = q_dim + kv_dim + kv_dim;
-        if (e->attn_is_q8) {
+        if (e->attn_is_q8 == 1) {
             #pragma omp parallel for schedule(static)
             for (int r = 0; r < total_qkv; r++) {
                 if (r < q_dim) e->q[r] = q8_0_dot_row(lw->q_proj + (size_t)r * attn_h, e->xb, H);
-                else if (r < q_dim + kv_dim) e->k[r - q_dim] = q8_0_dot_row(lw->k_proj + (size_t)(r - q_dim) * attn_h, e->xb, H);
+                else if (r < q_dim + kv_dim) e->k[r - q_dim] = q8_0_dot_row(lw->k_proj + (size_t)(r - q_dim) * attn_k_h, e->xb, H);
                 else e->v[r - q_dim - kv_dim] = q8_0_dot_row(lw->v_proj + (size_t)(r - q_dim - kv_dim) * attn_h, e->xb, H);
+            }
+        } else if (e->attn_is_q8 == 2) {
+            #pragma omp parallel for schedule(static)
+            for (int r = 0; r < total_qkv; r++) {
+                if (r < q_dim) e->q[r] = q4_0_dot_row(lw->q_proj + (size_t)r * attn_h, e->xb, H);
+                else if (r < q_dim + kv_dim) e->k[r - q_dim] = q8_0_dot_row(lw->k_proj + (size_t)(r - q_dim) * attn_k_h, e->xb, H);
+                else e->v[r - q_dim - kv_dim] = q4_0_dot_row(lw->v_proj + (size_t)(r - q_dim - kv_dim) * attn_h, e->xb, H);
             }
         } else {
             #pragma omp parallel for schedule(static)
             for (int r = 0; r < total_qkv; r++) {
                 if (r < q_dim) e->q[r] = q4_0_dot_row(lw->q_proj + (size_t)r * attn_h, e->xb, H);
-                else if (r < q_dim + kv_dim) e->k[r - q_dim] = q4_0_dot_row(lw->k_proj + (size_t)(r - q_dim) * attn_h, e->xb, H);
+                else if (r < q_dim + kv_dim) e->k[r - q_dim] = q4_0_dot_row(lw->k_proj + (size_t)(r - q_dim) * attn_k_h, e->xb, H);
                 else e->v[r - q_dim - kv_dim] = q4_0_dot_row(lw->v_proj + (size_t)(r - q_dim - kv_dim) * attn_h, e->xb, H);
             }
         }
@@ -366,7 +379,7 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
             }
         }
 
-        if (e->attn_is_q8) {
+        if (e->attn_is_q8 == 1) {
             #pragma omp parallel for schedule(static)
             for (int r = 0; r < H; r++) e->x[r] += q8_0_dot_row(lw->o_proj + (size_t)r * attn_qdim, e->att_out, q_dim);
         } else {

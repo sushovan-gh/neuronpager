@@ -1,0 +1,42 @@
+{
+  "name": "llama.cpp mmap --no-repack (warm)",
+  "decode_tps_mean": 13.888,
+  "decode_tps_std": 0.8469769772549898,
+  "ttft_ms_mean": 3877.922,
+  "ttft_ms_std": 730.9954974690336,
+  "rss_mb_max": 12803.53125,
+  "ssd_mb_per_tok": null,
+  "hit_rate_pct": null,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 13.45,
+      "ttft_ms": 3481.5,
+      "rss_mb": 12766.28125
+    },
+    {
+      "tag": "math",
+      "decode_tps": 12.63,
+      "ttft_ms": 3136.44,
+      "rss_mb": 12782.96484375
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 14.18,
+      "ttft_ms": 4793.91,
+      "rss_mb": 12803.53125
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 14.7,
+      "ttft_ms": 4521.24,
+      "rss_mb": 12803.53125
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 14.48,
+      "ttft_ms": 3456.52,
+      "rss_mb": 12803.53125
+    }
+  ]
+}
