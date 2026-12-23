@@ -179,6 +179,93 @@ void q4_gate_score_batch(
     }
 }
 
+
+// Vectorized Q2_1_G32 dot product: 12 bytes per 32 weights (2B fp16 d, 2B fp16 m, 8B packed 2-bit quants)
+static inline float q2_1_dot_row(const uint8_t *row, const float *x, int H) {
+    int n_groups = H >> 5;
+#ifdef __AVX2__
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    const __m128i mask3 = _mm_set1_epi8(0x03);
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = row + (size_t)g * 12;
+        uint16_t dh, mh;
+        memcpy(&dh, blk, 2);
+        memcpy(&mh, blk + 2, 2);
+        __m256 vd = _mm256_set1_ps(fp16_to_fp32(dh));
+        __m256 vm = _mm256_set1_ps(fp16_to_fp32(mh));
+        __m128i raw = _mm_loadl_epi64((const __m128i *)(blk + 4));
+        const float *xg = x + (g << 5);
+        __m256 v0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_and_si128(raw, mask3)));
+        __m256 v1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 2), mask3)));
+        __m256 v2 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 4), mask3)));
+        __m256 v3 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 6), mask3)));
+        acc0 = _mm256_fmadd_ps(_mm256_fmadd_ps(v0, vd, vm), _mm256_loadu_ps(xg),      acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_fmadd_ps(v1, vd, vm), _mm256_loadu_ps(xg + 8),  acc1);
+        acc0 = _mm256_fmadd_ps(_mm256_fmadd_ps(v2, vd, vm), _mm256_loadu_ps(xg + 16), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_fmadd_ps(v3, vd, vm), _mm256_loadu_ps(xg + 24), acc1);
+    }
+    __m256 sum8 = _mm256_add_ps(acc0, acc1);
+    __m128 hi = _mm256_extractf128_ps(sum8, 1);
+    __m128 lo = _mm256_castps256_ps128(sum8);
+    __m128 s4 = _mm_add_ps(lo, hi);
+    __m128 s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    __m128 s1 = _mm_add_ss(s2, _mm_shuffle_ps(s2, s2, 1));
+    return _mm_cvtss_f32(s1);
+#else
+    float acc = 0.0f;
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = row + (size_t)g * 12;
+        uint16_t dh, mh; memcpy(&dh, blk, 2); memcpy(&mh, blk + 2, 2);
+        float d = fp16_to_fp32(dh), m = fp16_to_fp32(mh);
+        const uint8_t *qs = blk + 4;
+        const float *xg = x + (g << 5);
+        for (int j = 0; j < 8; j++) {
+            uint8_t b = qs[j];
+            acc += (d * (float)((b >> 0) & 3) + m) * xg[j];
+            acc += (d * (float)((b >> 2) & 3) + m) * xg[j + 8];
+            acc += (d * (float)((b >> 4) & 3) + m) * xg[j + 16];
+            acc += (d * (float)((b >> 6) & 3) + m) * xg[j + 24];
+        }
+    }
+    return acc;
+#endif
+}
+
+void q2_gate_score_batch(
+    const uint8_t *gate_base, const float *alpha_base, int I, int H, int K,
+    const int32_t *expert_ids, const float *router_probs, const float *x,
+    int neurons_per_block, int blocks_per_expert, float *out_g, float *out_blk_scores
+) {
+    size_t row_bytes = (size_t)(H >> 5) * 12;
+    size_t expert_bytes = (size_t)I * row_bytes;
+
+    #pragma omp parallel for schedule(static)
+    for (int task = 0; task < K * I; task++) {
+        int k = task / I;
+        int n = task % I;
+        int e = expert_ids[k];
+        const uint8_t *row = gate_base + (size_t)e * expert_bytes + (size_t)n * row_bytes;
+        out_g[(size_t)k * I + n] = silu_f(q2_1_dot_row(row, x, H));
+    }
+
+    for (int k = 0; k < K; k++) {
+        float p = router_probs[k];
+        int e = expert_ids[k];
+        const float *gk = out_g + (size_t)k * I;
+        const float *ak = alpha_base ? (alpha_base + (size_t)e * I) : NULL;
+        float *sk = out_blk_scores + (size_t)k * blocks_per_expert;
+        for (int b = 0; b < blocks_per_expert; b++) {
+            int n0 = b * neurons_per_block;
+            int n1 = n0 + neurons_per_block;
+            if (n1 > I) n1 = I;
+            float sq = 0.0f;
+            for (int n = n0; n < n1; n++) { float w = ak ? (gk[n] * ak[n]) : gk[n]; sq += w * w; }
+            sk[b] = p * sqrtf(sq);
+        }
+    }
+}
+
 int smoe_open_direct(const char *path, int use_direct) {
     int flags = O_RDONLY;
     if (use_direct) flags |= O_DIRECT;
@@ -617,6 +704,212 @@ int64_t subexpert_cached_forward_q41(
                 const uint8_t *nbuf = buf + (size_t)m * neuron_bytes;
                 float coeff = p * g_slot[n0 + m] * q4_0_dot_row(nbuf, x, H);
                 q4_1_axpy_col(nbuf + up_bytes, coeff, yloc, H);
+            }
+        }
+    }
+
+    for (int t = 0; t < max_t; t++) {
+        const float *yloc = y_tls + (size_t)t * H;
+        for (int h = 0; h < H; h++) y_out[h] += yloc[h];
+    }
+    if (cand != items) free(cand);
+    if (hit_arr != hits) free(hit_arr);
+    if (miss_arr != misses) free(miss_arr);
+    if (mdst != miss_dst) free(mdst);
+    return err_flag ? -2 : (int64_t)n_misses * (int64_t)block_bytes;
+}
+
+
+// Vectorized Q2_1_G64 dot product: 20 bytes per 64 weights (2B fp16 d, 2B fp16 m, 16B packed 2-bit quants)
+static inline float q2_1_g64_dot_row(const uint8_t *row, const float *x, int H) {
+    int n_groups = H >> 6;
+#ifdef __AVX512F__
+    __m512 acc0 = _mm512_setzero_ps();
+    __m512 acc1 = _mm512_setzero_ps();
+    const __m128i mask3 = _mm_set1_epi8(0x03);
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = row + (size_t)g * 20;
+        uint16_t dh, mh;
+        memcpy(&dh, blk, 2);
+        memcpy(&mh, blk + 2, 2);
+        __m512 vd = _mm512_set1_ps(fp16_to_fp32(dh));
+        __m512 vm = _mm512_set1_ps(fp16_to_fp32(mh));
+        __m128i raw = _mm_loadu_si128((const __m128i *)(blk + 4));
+        const float *xg = x + (g << 6);
+        __m512 v0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(raw, mask3)));
+        __m512 v1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 2), mask3)));
+        __m512 v2 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 4), mask3)));
+        __m512 v3 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 6), mask3)));
+        acc0 = _mm512_fmadd_ps(_mm512_fmadd_ps(v0, vd, vm), _mm512_loadu_ps(xg),      acc0);
+        acc1 = _mm512_fmadd_ps(_mm512_fmadd_ps(v1, vd, vm), _mm512_loadu_ps(xg + 16), acc1);
+        acc0 = _mm512_fmadd_ps(_mm512_fmadd_ps(v2, vd, vm), _mm512_loadu_ps(xg + 32), acc0);
+        acc1 = _mm512_fmadd_ps(_mm512_fmadd_ps(v3, vd, vm), _mm512_loadu_ps(xg + 48), acc1);
+    }
+    return _mm512_reduce_add_ps(_mm512_add_ps(acc0, acc1));
+#else
+    float acc = 0.0f;
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = row + (size_t)g * 20;
+        uint16_t dh, mh; memcpy(&dh, blk, 2); memcpy(&mh, blk + 2, 2);
+        float d = fp16_to_fp32(dh), m = fp16_to_fp32(mh);
+        const uint8_t *qs = blk + 4;
+        const float *xg = x + (g << 6);
+        for (int j = 0; j < 16; j++) {
+            uint8_t b = qs[j];
+            acc += (d * (float)((b >> 0) & 3) + m) * xg[j];
+            acc += (d * (float)((b >> 2) & 3) + m) * xg[j + 16];
+            acc += (d * (float)((b >> 4) & 3) + m) * xg[j + 32];
+            acc += (d * (float)((b >> 6) & 3) + m) * xg[j + 48];
+        }
+    }
+    return acc;
+#endif
+}
+
+void q2_g64_gate_score_batch(
+    const uint8_t *gate_base, const float *alpha_base, int I, int H, int K,
+    const int32_t *expert_ids, const float *router_probs, const float *x,
+    int neurons_per_block, int blocks_per_expert, float *out_g, float *out_blk_scores
+) {
+    size_t row_bytes = (size_t)(H >> 6) * 20;
+    size_t expert_bytes = (size_t)I * row_bytes;
+
+    #pragma omp parallel for schedule(static)
+    for (int task = 0; task < K * I; task++) {
+        int k = task / I;
+        int n = task % I;
+        int e = expert_ids[k];
+        const uint8_t *row = gate_base + (size_t)e * expert_bytes + (size_t)n * row_bytes;
+        out_g[(size_t)k * I + n] = silu_f(q2_1_g64_dot_row(row, x, H));
+    }
+
+    for (int k = 0; k < K; k++) {
+        float p = router_probs[k];
+        int e = expert_ids[k];
+        const float *gk = out_g + (size_t)k * I;
+        const float *ak = alpha_base ? (alpha_base + (size_t)e * I) : NULL;
+        float *sk = out_blk_scores + (size_t)k * blocks_per_expert;
+        for (int b = 0; b < blocks_per_expert; b++) {
+            int n0 = b * neurons_per_block;
+            int n1 = n0 + neurons_per_block;
+            if (n1 > I) n1 = I;
+            float sq = 0.0f;
+            for (int n = n0; n < n1; n++) { float w = ak ? (gk[n] * ak[n]) : gk[n]; sq += w * w; }
+            sk[b] = p * sqrtf(sq);
+        }
+    }
+}
+
+int64_t neuronpager_cached_forward_g3(
+    int fd, void *cache_ptr, int64_t header_bytes, int layer_idx, int num_experts,
+    int H, int I, int K, int block_bytes, int neurons_per_block, int blocks_per_expert, int k_keep,
+    const int32_t *expert_ids, const float *x, const float *blk_scores,
+    const float *router_probs, uint8_t *scratch_buf, float *y_out
+) {
+    BlockCache *c = (BlockCache *)cache_ptr;
+    int total_blks = K * blocks_per_expert;
+    if (k_keep > total_blks) k_keep = total_blks;
+    if (k_keep <= 0) { memset(y_out, 0, (size_t)H * sizeof(float)); return 0; }
+
+    SelItem items[1024];
+    SelItem *cand = (total_blks <= 1024) ? items : (SelItem *)malloc((size_t)total_blks * sizeof(SelItem));
+    int n_cand = 0;
+    for (int s = 0; s < K; s++) {
+        int e = expert_ids[s];
+        int32_t base_bid = (layer_idx * num_experts + e) * blocks_per_expert;
+        const float *sk = blk_scores + (size_t)s * blocks_per_expert;
+        for (int b = 0; b < blocks_per_expert; b++) {
+            cand[n_cand].slot = s; cand[n_cand].blk = b; cand[n_cand].disk_blk_id = base_bid + b;
+            cand[n_cand].offset = header_bytes + (int64_t)(base_bid + b) * (int64_t)block_bytes;
+            cand[n_cand].score = sk[b]; cand[n_cand].cache_slot = -1;
+            n_cand++;
+        }
+    }
+    if (k_keep < total_blks) qsort(cand, (size_t)total_blks, sizeof(SelItem), cmp_score_desc);
+
+    SelItem hits[1024], misses[1024];
+    SelItem *hit_arr = (total_blks <= 1024) ? hits : (SelItem *)malloc((size_t)total_blks * sizeof(SelItem));
+    SelItem *miss_arr = (k_keep <= 1024) ? misses : (SelItem *)malloc((size_t)k_keep * sizeof(SelItem));
+    int n_hits = 0, n_misses = 0;
+    for (int i = 0; i < k_keep; i++) {
+        int32_t bid = cand[i].disk_blk_id;
+        if (c && c->capacity > 0) {
+            if (c->freq_cnt[bid] < 65534) c->freq_cnt[bid]++;
+            int32_t cs = c->blk_to_slot[bid];
+            if (cs >= 0) { c->ref_bit[cs] = 1; cand[i].cache_slot = cs; hit_arr[n_hits++] = cand[i]; continue; }
+        }
+        miss_arr[n_misses++] = cand[i];
+    }
+    if (c) { c->hits += n_hits; c->misses += n_misses; }
+
+    if (n_misses > 1) qsort(miss_arr, (size_t)n_misses, sizeof(SelItem), cmp_offset_asc);
+    uint8_t *miss_dst[1024];
+    uint8_t **mdst = (n_misses <= 1024) ? miss_dst : (uint8_t **)malloc((size_t)n_misses * sizeof(uint8_t *));
+    for (int i = 0; i < n_misses; i++) {
+        int32_t cs = (c && c->capacity > 0) ? cache_alloc_slot(c, miss_arr[i].disk_blk_id) : -1;
+        mdst[i] = (cs >= 0) ? (c->pool + (size_t)cs * (size_t)block_bytes) : (scratch_buf + (size_t)i * (size_t)block_bytes);
+    }
+
+    static int g_fh_g3 = -1;
+    static float g_fhm_g3 = -1.0f;
+    if (g_fh_g3 < 0) {
+        const char *e = getenv("NP_FREE_HITS"); if (!e) e = getenv("SMOE_FREE_HITS");
+        g_fh_g3 = (e && e[0] == '1') ? 1 : 0;
+        const char *em = getenv("NP_FREE_HITS_MAX"); if (!em) em = getenv("SMOE_FREE_HITS_MAX");
+        g_fhm_g3 = (em && em[0]) ? (float)atof(em) : -1.0f;
+    }
+    if (g_fh_g3 && c && c->capacity > 0 && k_keep < total_blks) {
+        int max_extra = (g_fhm_g3 >= 0.0f) ? (int)(k_keep * g_fhm_g3 + 0.5f) : (total_blks - k_keep);
+        int added = 0;
+        for (int i = k_keep; i < total_blks && added < max_extra; i++) {
+            int32_t cs = c->blk_to_slot[cand[i].disk_blk_id];
+            if (cs >= 0) { cand[i].cache_slot = cs; hit_arr[n_hits++] = cand[i]; added++; }
+        }
+    }
+
+    size_t row_bytes = (size_t)(H >> 5) * 18;
+    size_t neuron_bytes = row_bytes * 3;
+    memset(y_out, 0, (size_t)H * sizeof(float));
+
+    int max_t = omp_get_max_threads();
+    float *y_tls = get_ytls(max_t, H);
+    int err_flag = 0;
+
+    #pragma omp parallel
+    {
+        int tid = omp_get_thread_num();
+        float *yloc = y_tls + (size_t)tid * H;
+
+        #pragma omp for schedule(dynamic, 1) nowait
+        for (int i = 0; i < n_misses; i++) {
+            uint8_t *buf = mdst[i];
+            if (pread(fd, buf, (size_t)block_bytes, (off_t)miss_arr[i].offset) != (ssize_t)block_bytes) {
+                #pragma omp atomic write
+                err_flag = 1;
+                continue;
+            }
+            int s = miss_arr[i].slot, n0 = miss_arr[i].blk * neurons_per_block, cnt = neurons_per_block;
+            if (n0 + cnt > I) cnt = I - n0;
+            float p = router_probs[s];
+            for (int m = 0; m < cnt; m++) {
+                const uint8_t *nbuf = buf + (size_t)m * neuron_bytes;
+                float g_val = silu_f(q4_0_dot_row(nbuf, x, H));
+                float u_val = q4_0_dot_row(nbuf + row_bytes, x, H);
+                q4_0_axpy_col(nbuf + 2 * row_bytes, p * g_val * u_val, yloc, H);
+            }
+        }
+
+        #pragma omp for schedule(static)
+        for (int i = 0; i < n_hits; i++) {
+            const uint8_t *buf = c->pool + (size_t)hit_arr[i].cache_slot * (size_t)block_bytes;
+            int s = hit_arr[i].slot, n0 = hit_arr[i].blk * neurons_per_block, cnt = neurons_per_block;
+            if (n0 + cnt > I) cnt = I - n0;
+            float p = router_probs[s];
+            for (int m = 0; m < cnt; m++) {
+                const uint8_t *nbuf = buf + (size_t)m * neuron_bytes;
+                float g_val = silu_f(q4_0_dot_row(nbuf, x, H));
+                float u_val = q4_0_dot_row(nbuf + row_bytes, x, H);
+                q4_0_axpy_col(nbuf + 2 * row_bytes, p * g_val * u_val, yloc, H);
             }
         }
     }

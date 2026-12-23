@@ -110,6 +110,8 @@ typedef struct {
     int V, H, L, n_heads, n_kv, head_dim, E, top_k, I, norm_topk;
     int attn_is_q8;
     int down_is_q41;
+    int gate_bits; // 4 = gates_q4.bin (5.06 GiB), 2 = gates_q2.bin / gates_q2_g64.bin (2.81 GiB)
+    int ssd_has_gate; // 1 = experts_g3.npg (9 neurons/blk carrying W_gate+W_up+W_down Q4_0)
     float *calib_sketch; // optional [L, E, I, 32]
     int calib_bin;
     int32_t *blk_freq_out; // optional [L * E * blocks_per_expert] // 1 = non_expert_q8.bin (Q8_0 attn), 0 = non_expert_q4a.bin (Q4_0 attn)
@@ -204,16 +206,26 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
         e->layers[l].o_proj    = p; p += (size_t)e->H * attn_qdim;
     }
 
-    size_t gates_sz = (size_t)e->L * e->E * e->I * q4_h;
+    const char *g3_env = getenv("NP_SSD_HAS_GATE");
+    e->ssd_has_gate = (g3_env && g3_env[0] == '1') ? 1 : 0;
+    const char *gb_env = getenv("NP_GATE_BITS");
+    e->gate_bits = (gb_env && atoi(gb_env) == 2) ? 2 : (e->ssd_has_gate ? 2 : 4);
+    size_t gate_row_b = (e->ssd_has_gate && e->gate_bits == 2) ? ((size_t)(e->H >> 6) * 20)
+                      : (e->gate_bits == 2) ? ((size_t)(e->H >> 5) * 12) : q4_h;
+    size_t gates_sz = (size_t)e->L * e->E * e->I * gate_row_b;
     e->gates_q4 = (uint8_t *)malloc(gates_sz);
     const char *q41_env = (getenv("NP_DOWN_Q41") ? getenv("NP_DOWN_Q41") : getenv("SMOE_DOWN_Q41"));
     e->down_is_q41 = (q41_env && q41_env[0] == '1') ? 1 : 0;
     const char *cal_env = (getenv("NP_CAL_SUFFIX") ? getenv("NP_CAL_SUFFIX") : getenv("SMOE_CAL_SUFFIX"));
     const char *sfx = (cal_env && cal_env[0]) ? cal_env : "";
 
-    snprintf(path, sizeof(path), "%s/gates_q4%s.bin", smoe_dir, sfx);
+    if (e->ssd_has_gate && e->gate_bits == 2) {
+        snprintf(path, sizeof(path), "%s/gates_q2_g64.bin", smoe_dir);
+    } else {
+        snprintf(path, sizeof(path), "%s/gates_q%d%s.bin", smoe_dir, e->gate_bits, sfx);
+    }
     FILE *fg = fopen(path, "rb");
-    if (!fg) { snprintf(path, sizeof(path), "%s/gates_q4.bin", smoe_dir); fg = fopen(path, "rb"); }
+    if (!fg) { snprintf(path, sizeof(path), "%s/gates_q%d.bin", smoe_dir, e->gate_bits); fg = fopen(path, "rb"); }
     read_exact(fg, e->gates_q4, gates_sz); fclose(fg);
 
     size_t alpha_sz = (size_t)e->L * e->E * e->I * sizeof(float);
@@ -226,11 +238,11 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
 
     e->header_bytes = 4096; e->block_bytes = 32768;
     size_t q41_h = (size_t)(e->H >> 5) * 20;
-    size_t nb_per_neuron = e->down_is_q41 ? (q4_h + q41_h) : (q4_h * 2);
+    size_t nb_per_neuron = e->ssd_has_gate ? (q4_h * 3) : (e->down_is_q41 ? (q4_h + q41_h) : (q4_h * 2));
     e->neurons_per_block = e->block_bytes / (int)nb_per_neuron;
     e->blocks_per_expert = (e->I + e->neurons_per_block - 1) / e->neurons_per_block;
 
-    snprintf(path, sizeof(path), "%s/experts%s.npg", smoe_dir, sfx); if (access(path, R_OK) != 0) snprintf(path, sizeof(path), "%s/experts%s.smoe", smoe_dir, sfx);
+    if (e->ssd_has_gate) { snprintf(path, sizeof(path), "%s/experts_g3.npg", smoe_dir); } else { snprintf(path, sizeof(path), "%s/experts%s.npg", smoe_dir, sfx); if (access(path, R_OK) != 0) snprintf(path, sizeof(path), "%s/experts%s.smoe", smoe_dir, sfx); }
     e->smoe_fd = smoe_open_direct(path, use_direct);
     if (e->smoe_fd < 0) exit(1);
     e->scratch_buf = (uint8_t *)smoe_alloc_aligned((size_t)e->top_k * e->blocks_per_expert * e->block_bytes);
@@ -422,13 +434,33 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
         double t2 = now_sec();
         e->t_router += (t2 - t1);
 
-        q4_gate_score_batch(
-            e->gates_q4 + (size_t)l * q4_layer_bytes,
-            e->alpha_f32 + (size_t)l * e->E * e->I,
-            e->I, H, e->top_k, top_ids, top_probs, e->xb,
-            e->neurons_per_block, e->blocks_per_expert,
-            e->g_buf, e->blk_scores
-        );
+        if (e->ssd_has_gate && e->gate_bits == 2) {
+            size_t q2_layer_bytes = (size_t)e->E * e->I * (size_t)(H >> 6) * 20;
+            q2_g64_gate_score_batch(
+                e->gates_q4 + (size_t)l * q2_layer_bytes,
+                e->alpha_f32 + (size_t)l * e->E * e->I,
+                e->I, H, e->top_k, top_ids, top_probs, e->xb,
+                e->neurons_per_block, e->blocks_per_expert,
+                e->g_buf, e->blk_scores
+            );
+        } else if (e->gate_bits == 2) {
+            size_t q2_layer_bytes = (size_t)e->E * e->I * (size_t)(H >> 5) * 12;
+            q2_gate_score_batch(
+                e->gates_q4 + (size_t)l * q2_layer_bytes,
+                e->alpha_f32 + (size_t)l * e->E * e->I,
+                e->I, H, e->top_k, top_ids, top_probs, e->xb,
+                e->neurons_per_block, e->blocks_per_expert,
+                e->g_buf, e->blk_scores
+            );
+        } else {
+            q4_gate_score_batch(
+                e->gates_q4 + (size_t)l * q4_layer_bytes,
+                e->alpha_f32 + (size_t)l * e->E * e->I,
+                e->I, H, e->top_k, top_ids, top_probs, e->xb,
+                e->neurons_per_block, e->blocks_per_expert,
+                e->g_buf, e->blk_scores
+            );
+        }
         double t3 = now_sec();
         e->t_gate += (t3 - t2);
 
@@ -467,7 +499,12 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
             if (k_keep < tb) qsort(tmp, (size_t)tb, sizeof(SelItem), cmp_score_desc);
             for (int i = 0; i < k_keep; i++) e->blk_freq_out[tmp[i].disk_blk_id]++;
         }
-        int64_t nb = e->down_is_q41
+        int64_t nb = e->ssd_has_gate
+            ? neuronpager_cached_forward_g3(
+                e->smoe_fd, e->cache, e->header_bytes, l, e->E,
+                H, e->I, e->top_k, e->block_bytes, e->neurons_per_block, e->blocks_per_expert, k_keep,
+                top_ids, e->xb, e->blk_scores, top_probs, e->scratch_buf, e->moe_out)
+            : e->down_is_q41
             ? subexpert_cached_forward_q41(
                 e->smoe_fd, e->cache, e->header_bytes, l, e->E,
                 H, e->I, e->top_k, e->block_bytes, e->neurons_per_block, e->blocks_per_expert, k_keep,
