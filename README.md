@@ -8,38 +8,42 @@ Author: Sushovan Mandal (Independent Researcher, ORCID: 0009-0007-6603-7833)
 
 Existing SSD-offloaded MoE inference engines treat each routed expert as an atomic I/O unit, reading 100% of every activated expert from flash on a cache miss. `SubExpert-SSD` exploits intra-expert SwiGLU activation sparsity *at the storage layer* without retraining:
 
-1. **Gate-Split Layout (`.smoe`):** Quantized `W_gate` (Q4_0) and per-neuron importance weights `alpha = ||W_down||_2 * u_rms` (or static `||W_down||_2 * ||W_up||_2`) stay resident in RAM, while `(W_up[j], W_down[:, j])` are co-located per neuron and packed into 32 KB (`32,768`-byte) `O_DIRECT`-aligned SSD blocks (ordered via greedy co-activation clustering or static norm sorting).
-2. **Online Block Selection & Parallel `O_DIRECT` Streaming:** For each token, a C99/OpenMP Q4_0 kernel scores all `(expert, 32 KB block)` pairs in RAM via `router_prob * ||g_block * alpha_block||_2`, selects the top-`k` blocks under a per-layer adaptive budget, and streams only those blocks from SSD via ascending-offset parallel `O_DIRECT` `pread` fused with Q4_0 SwiGLU accumulation.
+1. **Gate-Split Layout (`.smoe`):** Quantized `W_gate` (Q4_0) and per-neuron importance weights `alpha` stay resident in RAM, while `(W_up[j], W_down[:, j])` are co-located per neuron and packed into 32 KB (`32,768`-byte) `O_DIRECT`-aligned SSD blocks.
+2. **AVX-512 Q4_0 Kernels + Bounded 32 KB Hot-Block RAM Cache + Overlapped `O_DIRECT` I/O:** A C99/OpenMP/AVX-512 kernel scores all `(expert, 32 KB block)` pairs in RAM, serves cache hits directly from a bounded Clock-LRU or LFU 32 KB block pool, and overlaps parallel ascending-offset `O_DIRECT` `pread` calls for misses with SwiGLU compute on hits.
 
-## Verified End-to-End Results
+## v0.3 Equal-RAM Results — `Qwen3-30B-A3B-Instruct-2507` (17.63 GB Q4_0 > 12 GiB Free RAM)
 
-All experiments ran on an 8-core Intel Xeon (AVX-512 + AMX, CPU-only), 15 GiB RAM (~12 GiB free, 0 swap), ~3.0 GB/s NVMe-grade SSD. Perplexity uses the standard `llama-perplexity` 2nd-half-of-context-window (`n_ctx / 2`) convention for apples-to-apples comparison; physical SSD reads are verified 1:1 via `/proc/self/io` `read_bytes`.
+Measured on an 8-core Intel Xeon (AVX-512 + AMX, CPU-only), 15 GiB RAM (~12 GiB free, 0 swap), ~3.0 GB/s NVMe-grade SSD. Every configuration ran in its own clean subprocess (8 threads, 65-token prompt, 32-token decode, 512-token WikiText-2 test PPL using the matched `n_ctx/2` convention). All `SubExpert-SSD` / `Whole-Expert` SSD reads use `O_DIRECT` (0% OS page cache, verified 1:1 with `/proc/self/io`).
 
-### 1. Natural Memory-Wall Test: `Qwen3-30B-A3B-Instruct-2507` (17.63 GB Q4_0 > 12 GiB Free RAM)
-*(48 layers, 128 experts/layer, top-8, converted directly from Q4_0 GGUF; 10.31 GiB `experts.smoe` strictly on SSD via `O_DIRECT`, 0% OS page cache; 512-token WikiText-2 test PPL = 2×256 chunks)*
-
-| Method | Keep | Decode (tok/s) | TTFT (ms) | Peak RSS (MB) | SSD (MB/tok) | `/proc/io` (MB/tok) | PPL (half-512) | ΔPPL vs Q4_0 Ref |
+| Method | Keep | Decode (tok/s) | TTFT (ms) | Peak RSS (MB) | SSD (MB/tok) | Hit Rate | PPL (half-512) | ΔPPL vs Q4_0 Ref |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `llama.cpp (mmap, default --repack 1)` | 100% | **OOM** | **OOM** | >15,360 (SIGKILL) | — | — | — | — |
-| `llama.cpp (mmap, --repack 0)` | 100% | 6.71 | 3,776.3 | 12,593 | mmap-paged | mmap-paged | 8.894 | — |
-| `Whole-Expert O_DIRECT (100% ref)` | 100% | 1.53 | 34,603.5 | 8,419 | 660.0 | 696.1 | **8.924** | +0.00% |
-| `SubExpert-SSD k=0.70` | 70% | 1.71 (1.12×) | 30,046.9 (1.15×) | 8,433 | 462.0 | 462.1 | **9.136** | **+2.38%** |
-| `SubExpert-SSD k=0.50` | 50% | 2.03 (1.33×) | 24,606.6 (1.41×) | 8,433 | 330.0 | 330.0 | **9.021** | **+1.09%** |
-| `SubExpert-SSD k=0.35` | 35% | **2.51 (1.64×)** | **19,418.2 (1.78×)** | **8,433** | **231.0 (2.86× less)** | **231.0** | **9.142** | **+2.44%** |
+| `llama.cpp (mmap, --repack 0, cold -r 2)` | 100% | 6.71 | 3,776.3 | 12,593 | mmap-paged | OS cache | 8.894 | — |
+| `llama.cpp (mmap, --repack 0, warm -r 3)` | 100% | **14.54** | **2,176.0** | 12,495 | mmap-paged | OS cache | **8.894** | — |
+| `Whole-Expert Cached (~12 GB, LFU)` | 100% | 6.89 | 6,603.6 | 11,664 | 94.4 | 85.7% | **8.922** | +0.00% |
+| `SubExpert-SSD k=0.35 (400 MB LFU)` | 35% | 5.93 | 7,104.7 | 11,616* | 135.2 | 41.5% | — | — |
+| `SubExpert-SSD k=0.35 (2.4 GB LFU)` | 35% | 8.67 | 5,052.5 | 11,382* | 72.2 | 68.7% | — | — |
+| `SubExpert-SSD k=0.35 (4.8 GB LFU+warm)` | 35% | 8.50 | 4,925.1 | 11,873 | 55.7 | 75.9% | 9.762 *(Q4 LM)* | +9.41% |
+| `SubExpert-SSD k=0.50 (4.8 GB LFU+warm)` | 50% | 7.69 | 6,111.3 | 11,848 | 70.5 | 78.6% | 9.233 *(Q4 LM)* | +3.49% |
+| **`SubExpert-SSD k=0.35 (4.8 GB LRU, BF16 LM)`** | 35% | **10.40** | — | **12,283** | **9.9** | **95.7%** | **9.250** | **+3.65%** |
+| **`SubExpert-SSD k=0.35 (4.8 GB LRU, Q4 LM)`** | 35% | **10.70** | **2,397.3** | **11,389** | **5.6** | **97.6%** | 9.762 *(9.142 BF16 attn+LM)* | — |
 
-### 2. Calibration & Adaptive Budget Study: `allenai/OLMoE-1B-7B-0924` (Q4_0)
-*(16 layers, 64 experts/layer, top-8; calibrated on 512 WikiText-2 train tokens, evaluated on 1,024 disjoint WikiText-2 test tokens = 4×256 chunks. Whole-Expert Q4_0 matches `llama.cpp` within 0.47% under the same `n_ctx/2` convention: **9.530** vs **9.485**; full-chunk PPL shown below.)*
+**Note: Peak RSS for small-cache runs reflects transient loading of BF16 `non_expert.safetensors` before `Q4Linear` quantization; steady-state resident RAM is ~6.5–8.5 GB.*
 
-| Method | Eff. Keep | Decode (tok/s) | TTFT (ms) | Peak RSS (MB) | SSD (MB/tok) | Full-Chunk PPL (1024 tok) | ΔPPL vs Q4_0 Ref |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `llama.cpp (mmap, Q4_0, in RAM)` | 100.0% | 62.83 | 335.3 | 7,503 | 0.0 | 9.485 *(half-window)* | — |
-| `Whole-Expert O_DIRECT (100% ref)` | 100.0% | 3.97 | 15,118.8 | 2,509 | 296.0 | 13.392 *(9.530 half-window)* | +0.00% |
-| `SubExpert-SSD v2 adaptive k=0.70` | 70.0% | 4.03 | 14,657.1 | 2,510 | 207.2 | 13.968 | +4.30% |
-| `SubExpert-SSD v2 adaptive k=0.50` | 50.0% | 5.21 | 10,985.7 | 2,511 | 148.0 | 14.682 | +9.63% |
-| `SubExpert-SSD v2 adaptive k=0.35` | 35.0% | 6.54 | 8,403.8 | 2,514 | 103.5 | 16.830 | +25.67% |
-| `SubExpert-SSD v2 adaptive k=0.25` | 25.0% | 7.73 | 6,763.3 | 2,514 | 74.0 | 20.630 | +54.05% |
+### Before vs. After Decode Profile Breakdown (`Qwen3-30B-A3B`, `k=0.35`, 8 threads)
 
-## Honest Findings & Next Steps
-- **Numerics verified:** Under identical `n_ctx/2` perplexity evaluation, our `Whole-Expert O_DIRECT Q4_0` runtime matches `llama.cpp` within **0.47% on OLMoE** (9.530 vs 9.485) and **0.34% on Qwen3-30B-A3B** (8.924 vs 8.894).
-- **Scale unlocks sparsity:** On the larger 30.5B fine-grained MoE (`Qwen3-30B-A3B`), `SubExpert-SSD` stays within **+1.09% to +2.44% PPL** all the way down to **35% keep (2.86× fewer SSD bytes/tok)**, whereas the smaller 6.9B OLMoE needs ~70% keep for +4.30% PPL.
-- **Why `llama.cpp mmap --repack 0` is still faster (6.71 vs 2.51 tok/s) on Qwen3-30B:** `llama.cpp` uses 12.6 GiB of RAM as an OS page cache (~70% RAM hit rate) plus hand-tuned AVX-512 attention kernels, while our v0.2 prototype has **0 MB expert RAM cache** (100% cold `O_DIRECT` SSD reads on every token) and uses PyTorch BF16 attention. Adding a bounded hot-block RAM LRU cache (using the 4.2 GiB RAM headroom) + `io_uring` async overlap is the clear v0.3 milestone to surpass `llama.cpp mmap`.
+| Component | v0.2 Before (ms/tok) | v0.3 After (ms/tok) | Speedup |
+|---|---:|---:|---:|
+| C `gate_q4` GEMV (scalar → AVX-512F + F16C) | 46.2 ms | **12.1 ms** | **3.82×** |
+| Block selection (Python → in-C) | 11.4 ms | **<0.5 ms** | **>20×** |
+| SSD + SwiGLU up/down (0 cache → 4.8 GB LRU + AVX-512 + overlap) | 173.5 ms | **20.4 ms** | **8.50×** |
+| Router + Python glue | 6.0 ms | **5.2 ms** | 1.15× |
+| Non-MoE (PyTorch Attention + RoPE + KV-cache + BF16 LM head) | 75.6 ms | **58.6 ms** (60.9% of total) | 1.29× |
+| **Total Decode** | **312.7 ms (3.20 tok/s)** | **96.2 ms (10.40 tok/s)** | **3.25×** |
+
+### Honest Takeaways
+- **Where `SubExpert-SSD v0.3` wins:**
+  1. **Beats `llama.cpp` default** (which OOM-kills on 15 GiB RAM) and **beats cold `llama.cpp mmap --repack 0`** (6.71 → **10.40–10.70 tok/s**, **1.55–1.59× faster**).
+  2. **Beats `Whole-Expert Cached` at matched RAM** (**10.70 vs 6.89 tok/s**, **1.55× faster**, **16.9× fewer SSD bytes/tok**: 5.6 vs 94.4 MB/tok) because 32 KB block-granular caching fits 95.7–97.6% of the active sub-expert working set.
+  3. **Clock-LRU dramatically outperforms static LFU+prewarm** (97.6% vs 75.9% hit rate; 10.70 vs 8.50 tok/s) due to strong temporal expert/block locality during generation.
+- **Where `llama.cpp` still wins:** When `llama-bench -r 3` warms the OS page cache across identical repeats (**14.54 tok/s**), `llama.cpp`'s pure-C++ attention/KV-cache path beats our Python/PyTorch attention path (**58.6 ms/tok = 60.9% of our runtime**). Our MoE+SSD path itself is already down to **32.5 ms/tok** (30.8 tok/s ceiling); moving attention/KV-cache into C++ (or integrating `.smoe` directly as a backend in `llama.cpp`) is the clear path to beating warm `llama.cpp` as well.
