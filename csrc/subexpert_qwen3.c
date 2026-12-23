@@ -108,7 +108,11 @@ typedef struct {
 
 typedef struct {
     int V, H, L, n_heads, n_kv, head_dim, E, top_k, I, norm_topk;
-    int attn_is_q8; // 1 = non_expert_q8.bin (Q8_0 attn), 0 = non_expert_q4a.bin (Q4_0 attn)
+    int attn_is_q8;
+    int down_is_q41;
+    float *calib_sketch; // optional [L, E, I, 32]
+    int calib_bin;
+    int32_t *blk_freq_out; // optional [L * E * blocks_per_expert] // 1 = non_expert_q8.bin (Q8_0 attn), 0 = non_expert_q4a.bin (Q4_0 attn)
     float eps, theta;
     int max_seq;
     uint8_t *ne_blob, *embed_q8, *lm_head_q8;
@@ -202,21 +206,31 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
 
     size_t gates_sz = (size_t)e->L * e->E * e->I * q4_h;
     e->gates_q4 = (uint8_t *)malloc(gates_sz);
-    snprintf(path, sizeof(path), "%s/gates_q4.bin", smoe_dir);
-    FILE *fg = fopen(path, "rb"); read_exact(fg, e->gates_q4, gates_sz); fclose(fg);
+    const char *q41_env = getenv("SMOE_DOWN_Q41");
+    e->down_is_q41 = (q41_env && q41_env[0] == '1') ? 1 : 0;
+    const char *cal_env = getenv("SMOE_CAL_SUFFIX");
+    const char *sfx = (cal_env && cal_env[0]) ? cal_env : "";
+
+    snprintf(path, sizeof(path), "%s/gates_q4%s.bin", smoe_dir, sfx);
+    FILE *fg = fopen(path, "rb");
+    if (!fg) { snprintf(path, sizeof(path), "%s/gates_q4.bin", smoe_dir); fg = fopen(path, "rb"); }
+    read_exact(fg, e->gates_q4, gates_sz); fclose(fg);
 
     size_t alpha_sz = (size_t)e->L * e->E * e->I * sizeof(float);
     e->alpha_f32 = (float *)malloc(alpha_sz);
-    snprintf(path, sizeof(path), "%s/alpha_f32.bin", smoe_dir);
+    snprintf(path, sizeof(path), "%s/alpha_f32%s.bin", smoe_dir, sfx);
     FILE *fa = fopen(path, "rb");
+    if (!fa) { snprintf(path, sizeof(path), "%s/alpha_f32.bin", smoe_dir); fa = fopen(path, "rb"); }
     if (fa) { read_exact(fa, e->alpha_f32, alpha_sz); fclose(fa); }
     else { for (size_t i = 0; i < (size_t)e->L * e->E * e->I; i++) e->alpha_f32[i] = 1.0f; }
 
     e->header_bytes = 4096; e->block_bytes = 32768;
-    e->neurons_per_block = e->block_bytes / (int)(q4_h * 2);
+    size_t q41_h = (size_t)(e->H >> 5) * 20;
+    size_t nb_per_neuron = e->down_is_q41 ? (q4_h + q41_h) : (q4_h * 2);
+    e->neurons_per_block = e->block_bytes / (int)nb_per_neuron;
     e->blocks_per_expert = (e->I + e->neurons_per_block - 1) / e->neurons_per_block;
 
-    snprintf(path, sizeof(path), "%s/experts.smoe", smoe_dir);
+    snprintf(path, sizeof(path), "%s/experts%s.smoe", smoe_dir, sfx);
     e->smoe_fd = smoe_open_direct(path, use_direct);
     if (e->smoe_fd < 0) exit(1);
     e->scratch_buf = (uint8_t *)smoe_alloc_aligned((size_t)e->top_k * e->blocks_per_expert * e->block_bytes);
@@ -424,11 +438,44 @@ int qwen3_forward_token(void *ptr, int token_id, int compute_logits, float *out_
         if (k_keep < 1) k_keep = 1;
         if (k_keep > total_blks) k_keep = total_blks;
 
-        int64_t nb = subexpert_cached_forward(
-            e->smoe_fd, e->cache, e->header_bytes, l, e->E,
-            H, e->I, e->top_k, e->block_bytes, e->neurons_per_block, e->blocks_per_expert, k_keep,
-            top_ids, e->xb, e->g_buf, e->blk_scores, top_probs, e->scratch_buf, e->moe_out
-        );
+        if (e->calib_sketch) {
+            int bin = e->calib_bin & 31;
+            const float *al_layer = e->alpha_f32 + (size_t)l * e->E * e->I;
+            for (int s = 0; s < e->top_k; s++) {
+                int ex = top_ids[s];
+                float p = top_probs[s];
+                const float *gs = e->g_buf + (size_t)s * e->I;
+                const float *ae = al_layer + (size_t)ex * e->I;
+                float *dst = e->calib_sketch + (((size_t)l * e->E + ex) * e->I) * 32;
+                for (int n = 0; n < e->I; n++) {
+                    dst[(size_t)n * 32 + bin] += p * fabsf(gs[n]) * ae[n];
+                }
+            }
+        }
+        if (e->blk_freq_out) {
+            // Record top k_keep selected block IDs for domain profiling!
+            int tb = e->top_k * e->blocks_per_expert;
+            SelItem tmp[1024];
+            int nc = 0;
+            for (int s = 0; s < e->top_k; s++) {
+                int32_t b0 = (l * e->E + top_ids[s]) * e->blocks_per_expert;
+                const float *sk = e->blk_scores + (size_t)s * e->blocks_per_expert;
+                for (int b = 0; b < e->blocks_per_expert; b++) {
+                    tmp[nc].disk_blk_id = b0 + b; tmp[nc].score = sk[b]; nc++;
+                }
+            }
+            if (k_keep < tb) qsort(tmp, (size_t)tb, sizeof(SelItem), cmp_score_desc);
+            for (int i = 0; i < k_keep; i++) e->blk_freq_out[tmp[i].disk_blk_id]++;
+        }
+        int64_t nb = e->down_is_q41
+            ? subexpert_cached_forward_q41(
+                e->smoe_fd, e->cache, e->header_bytes, l, e->E,
+                H, e->I, e->top_k, e->block_bytes, e->neurons_per_block, e->blocks_per_expert, k_keep,
+                top_ids, e->xb, e->g_buf, e->blk_scores, top_probs, e->scratch_buf, e->moe_out)
+            : subexpert_cached_forward(
+                e->smoe_fd, e->cache, e->header_bytes, l, e->E,
+                H, e->I, e->top_k, e->block_bytes, e->neurons_per_block, e->blocks_per_expert, k_keep,
+                top_ids, e->xb, e->g_buf, e->blk_scores, top_probs, e->scratch_buf, e->moe_out);
         if (nb < 0) exit(1);
         e->ssd_bytes_total += nb;
         for (int i = 0; i < H; i++) e->x[i] += e->moe_out[i];
@@ -489,4 +536,52 @@ void qwen3_destroy(void *ptr) {
     free(e->att_out); free(e->moe_out); free(e->logits);
     free(e->router_logits); free(e->g_buf); free(e->blk_scores); free(e->att_scores);
     free(e);
+}
+
+void qwen3_set_calib_sketch(void *ptr, float *sketch_buf, int bin) {
+    Qwen3Engine *e = (Qwen3Engine *)ptr;
+    e->calib_sketch = sketch_buf;
+    e->calib_bin = bin;
+}
+
+void qwen3_set_blk_freq_buf(void *ptr, int32_t *freq_buf) {
+    Qwen3Engine *e = (Qwen3Engine *)ptr;
+    e->blk_freq_out = freq_buf;
+}
+
+void qwen3_clear_cache(void *ptr) {
+    Qwen3Engine *e = (Qwen3Engine *)ptr;
+    BlockCache *c = (BlockCache *)e->cache;
+    if (!c || c->capacity <= 0) return;
+    memset(c->blk_to_slot, 0xFF, (size_t)c->total_disk_blks * sizeof(int32_t));
+    memset(c->slot_to_blk, 0xFF, (size_t)c->capacity * sizeof(int32_t));
+    memset(c->ref_bit, 0, (size_t)c->capacity * sizeof(uint8_t));
+    memset(c->freq_cnt, 0, (size_t)c->total_disk_blks * sizeof(uint16_t));
+    c->used = 0; c->clock_hand = 0; c->hits = 0; c->misses = 0;
+}
+
+int64_t qwen3_prewarm_block_list(void *ptr, const int32_t *block_ids, int64_t n_blocks) {
+    Qwen3Engine *e = (Qwen3Engine *)ptr;
+    BlockCache *c = (BlockCache *)e->cache;
+    if (!c || c->capacity <= 0 || n_blocks <= 0) return 0;
+    if (n_blocks > c->capacity) n_blocks = c->capacity;
+    int32_t *slots = (int32_t *)malloc((size_t)n_blocks * sizeof(int32_t));
+    int32_t *valid_bids = (int32_t *)malloc((size_t)n_blocks * sizeof(int32_t));
+    int64_t cnt = 0;
+    for (int64_t i = 0; i < n_blocks; i++) {
+        int32_t bid = block_ids[i];
+        if (bid < 0 || bid >= c->total_disk_blks) continue;
+        if (c->blk_to_slot[bid] >= 0) continue;
+        int32_t slot = cache_alloc_slot(c, bid);
+        if (slot >= 0) { valid_bids[cnt] = bid; slots[cnt] = slot; cnt++; }
+    }
+    #pragma omp parallel for schedule(dynamic, 16)
+    for (int64_t i = 0; i < cnt; i++) {
+        int64_t off = e->header_bytes + (int64_t)valid_bids[i] * c->block_bytes;
+        uint8_t *dst = c->pool + (size_t)slots[i] * (size_t)c->block_bytes;
+        ssize_t nr = pread(e->smoe_fd, dst, (size_t)c->block_bytes, (off_t)off);
+        (void)nr;
+    }
+    free(slots); free(valid_bids);
+    return cnt;
 }

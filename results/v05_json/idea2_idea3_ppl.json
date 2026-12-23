@@ -1,0 +1,32 @@
+[
+  {
+    "label": "Idea2_Waterfill_k0.60_CacheFree",
+    "ppl": 9.75,
+    "delta_pct": "+5.50%",
+    "sec": 147.7
+  },
+  {
+    "label": "Idea2_Waterfill_k0.65_CacheFree",
+    "ppl": 9.619,
+    "delta_pct": "+4.08%",
+    "sec": 146.5
+  },
+  {
+    "label": "Idea2+3_Waterfill_k0.60_FreeHits_8GB(600MB)",
+    "ppl": 9.789,
+    "delta_pct": "+5.92%",
+    "sec": 349.4
+  },
+  {
+    "label": "Idea2+3_Waterfill_k0.60_FreeHits_10GB(2400MB)",
+    "ppl": 9.5993,
+    "delta_pct": "+3.87%",
+    "sec": 221.3
+  },
+  {
+    "label": "Idea3_Hand_k0.60_FreeHits_8GB(600MB)",
+    "ppl": 9.3503,
+    "delta_pct": "+1.17%",
+    "sec": 357.6
+  }
+]

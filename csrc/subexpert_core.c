@@ -323,7 +323,7 @@ int64_t subexpert_cached_forward(
     if (k_keep < total_blks) qsort(cand, (size_t)total_blks, sizeof(SelItem), cmp_score_desc);
 
     SelItem hits[1024], misses[1024];
-    SelItem *hit_arr = (k_keep <= 1024) ? hits : (SelItem *)malloc((size_t)k_keep * sizeof(SelItem));
+    SelItem *hit_arr = (total_blks <= 1024) ? hits : (SelItem *)malloc((size_t)total_blks * sizeof(SelItem));
     SelItem *miss_arr = (k_keep <= 1024) ? misses : (SelItem *)malloc((size_t)k_keep * sizeof(SelItem));
     int n_hits = 0, n_misses = 0;
     for (int i = 0; i < k_keep; i++) {
@@ -343,6 +343,22 @@ int64_t subexpert_cached_forward(
     for (int i = 0; i < n_misses; i++) {
         int32_t cs = (c && c->capacity > 0) ? cache_alloc_slot(c, miss_arr[i].disk_blk_id) : -1;
         mdst[i] = (cs >= 0) ? (c->pool + (size_t)cs * (size_t)block_bytes) : (scratch_buf + (size_t)i * (size_t)block_bytes);
+    }
+    /* Zero-I/O Cache-Resident Tail Inclusion (SMOE_FREE_HITS=1): include any pruned tail block
+       that is already resident in RAM cache AFTER miss allocations (zero extra SSD I/O, zero LRU distortion). */
+    static int g_free_hits = -1;
+    static float g_free_hits_max = -1.0f;
+    if (g_free_hits < 0) {
+        const char *e = getenv("SMOE_FREE_HITS"); g_free_hits = (e && e[0] == '1') ? 1 : 0;
+        const char *em = getenv("SMOE_FREE_HITS_MAX"); g_free_hits_max = (em && em[0]) ? (float)atof(em) : -1.0f;
+    }
+    if (g_free_hits && c && c->capacity > 0 && k_keep < total_blks) {
+        int max_extra = (g_free_hits_max >= 0.0f) ? (int)(k_keep * g_free_hits_max + 0.5f) : (total_blks - k_keep);
+        int added = 0;
+        for (int i = k_keep; i < total_blks && added < max_extra; i++) {
+            int32_t cs = c->blk_to_slot[cand[i].disk_blk_id];
+            if (cs >= 0) { cand[i].cache_slot = cs; hit_arr[n_hits++] = cand[i]; added++; }
+        }
     }
 
     size_t row_bytes = (size_t)(H >> 5) * 18;
@@ -472,4 +488,146 @@ int64_t whole_expert_ssd_forward(
     }
     for (int t = 0; t < max_t; t++) { const float *yloc = y_tls + (size_t)t * H; for (int h = 0; h < H; h++) y_out[h] += yloc[h]; }
     return err_flag ? -2 : (int64_t)K * (int64_t)exp_bytes;
+}
+
+// Vectorized Q4_1 axpy: y[0..H-1] += coeff * (d * q + m), 20 bytes per 32 weights (2B fp16 d, 2B fp16 m, 16B nibbles)
+static inline void q4_1_axpy_col(const uint8_t *col_bytes, float coeff, float *y, int H) {
+    int n_groups = H >> 5;
+#ifdef __AVX512F__
+    const __m128i mask_lo = _mm_set1_epi8(0x0F);
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = col_bytes + (size_t)g * 20;
+        uint16_t dh, mh;
+        memcpy(&dh, blk, 2);
+        memcpy(&mh, blk + 2, 2);
+        __m512 vd = _mm512_set1_ps(fp16_to_fp32(dh) * coeff);
+        __m512 vm = _mm512_set1_ps(fp16_to_fp32(mh) * coeff);
+        __m128i raw = _mm_loadu_si128((const __m128i *)(blk + 4));
+        __m512 lo_f = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(raw, mask_lo)));
+        __m512 hi_f = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(raw, 4), mask_lo)));
+        float *yg = y + (g << 5);
+        _mm512_storeu_ps(yg,      _mm512_add_ps(_mm512_fmadd_ps(vd, lo_f, vm), _mm512_loadu_ps(yg)));
+        _mm512_storeu_ps(yg + 16, _mm512_add_ps(_mm512_fmadd_ps(vd, hi_f, vm), _mm512_loadu_ps(yg + 16)));
+    }
+#else
+    for (int g = 0; g < n_groups; g++) {
+        const uint8_t *blk = col_bytes + (size_t)g * 20;
+        uint16_t dh, mh; memcpy(&dh, blk, 2); memcpy(&mh, blk + 2, 2);
+        float d = fp16_to_fp32(dh) * coeff, m = fp16_to_fp32(mh) * coeff;
+        const uint8_t *qs = blk + 4;
+        float *yg = y + (g << 5);
+        for (int j = 0; j < 16; j++) {
+            uint8_t b = qs[j];
+            yg[j]      += d * (float)(b & 0x0F) + m;
+            yg[j + 16] += d * (float)(b >> 4) + m;
+        }
+    }
+#endif
+}
+
+int64_t subexpert_cached_forward_q41(
+    int fd, void *cache_ptr, int64_t header_bytes, int layer_idx, int num_experts,
+    int H, int I, int K, int block_bytes, int neurons_per_block, int blocks_per_expert, int k_keep,
+    const int32_t *expert_ids, const float *x, const float *g_all, const float *blk_scores,
+    const float *router_probs, uint8_t *scratch_buf, float *y_out
+) {
+    BlockCache *c = (BlockCache *)cache_ptr;
+    int total_blks = K * blocks_per_expert;
+    if (k_keep > total_blks) k_keep = total_blks;
+    if (k_keep <= 0) { memset(y_out, 0, (size_t)H * sizeof(float)); return 0; }
+
+    SelItem items[1024];
+    SelItem *cand = (total_blks <= 1024) ? items : (SelItem *)malloc((size_t)total_blks * sizeof(SelItem));
+    int n_cand = 0;
+    for (int s = 0; s < K; s++) {
+        int e = expert_ids[s];
+        int32_t base_bid = (layer_idx * num_experts + e) * blocks_per_expert;
+        const float *sk = blk_scores + (size_t)s * blocks_per_expert;
+        for (int b = 0; b < blocks_per_expert; b++) {
+            cand[n_cand].slot = s; cand[n_cand].blk = b; cand[n_cand].disk_blk_id = base_bid + b;
+            cand[n_cand].offset = header_bytes + (int64_t)(base_bid + b) * (int64_t)block_bytes;
+            cand[n_cand].score = sk[b]; cand[n_cand].cache_slot = -1;
+            n_cand++;
+        }
+    }
+    if (k_keep < total_blks) qsort(cand, (size_t)total_blks, sizeof(SelItem), cmp_score_desc);
+
+    SelItem hits[1024], misses[1024];
+    SelItem *hit_arr = (k_keep <= 1024) ? hits : (SelItem *)malloc((size_t)k_keep * sizeof(SelItem));
+    SelItem *miss_arr = (k_keep <= 1024) ? misses : (SelItem *)malloc((size_t)k_keep * sizeof(SelItem));
+    int n_hits = 0, n_misses = 0;
+    for (int i = 0; i < k_keep; i++) {
+        int32_t bid = cand[i].disk_blk_id;
+        if (c && c->capacity > 0) {
+            if (c->freq_cnt[bid] < 65534) c->freq_cnt[bid]++;
+            int32_t cs = c->blk_to_slot[bid];
+            if (cs >= 0) { c->ref_bit[cs] = 1; cand[i].cache_slot = cs; hit_arr[n_hits++] = cand[i]; continue; }
+        }
+        miss_arr[n_misses++] = cand[i];
+    }
+    if (c) { c->hits += n_hits; c->misses += n_misses; }
+
+    if (n_misses > 1) qsort(miss_arr, (size_t)n_misses, sizeof(SelItem), cmp_offset_asc);
+    uint8_t *miss_dst[1024];
+    uint8_t **mdst = (n_misses <= 1024) ? miss_dst : (uint8_t **)malloc((size_t)n_misses * sizeof(uint8_t *));
+    for (int i = 0; i < n_misses; i++) {
+        int32_t cs = (c && c->capacity > 0) ? cache_alloc_slot(c, miss_arr[i].disk_blk_id) : -1;
+        mdst[i] = (cs >= 0) ? (c->pool + (size_t)cs * (size_t)block_bytes) : (scratch_buf + (size_t)i * (size_t)block_bytes);
+    }
+
+    size_t up_bytes = (size_t)(H >> 5) * 18;
+    size_t down_bytes = (size_t)(H >> 5) * 20;
+    size_t neuron_bytes = up_bytes + down_bytes;
+    memset(y_out, 0, (size_t)H * sizeof(float));
+
+    int max_t = omp_get_max_threads();
+    float *y_tls = get_ytls(max_t, H);
+    int err_flag = 0;
+
+    #pragma omp parallel
+    {
+        int tid = omp_get_thread_num();
+        float *yloc = y_tls + (size_t)tid * H;
+
+        #pragma omp for schedule(dynamic, 1) nowait
+        for (int i = 0; i < n_misses; i++) {
+            uint8_t *buf = mdst[i];
+            if (pread(fd, buf, (size_t)block_bytes, (off_t)miss_arr[i].offset) != (ssize_t)block_bytes) {
+                #pragma omp atomic write
+                err_flag = 1;
+                continue;
+            }
+            int s = miss_arr[i].slot, n0 = miss_arr[i].blk * neurons_per_block, cnt = neurons_per_block;
+            if (n0 + cnt > I) cnt = I - n0;
+            float p = router_probs[s]; const float *g_slot = g_all + (size_t)s * I;
+            for (int m = 0; m < cnt; m++) {
+                const uint8_t *nbuf = buf + (size_t)m * neuron_bytes;
+                float coeff = p * g_slot[n0 + m] * q4_0_dot_row(nbuf, x, H);
+                q4_1_axpy_col(nbuf + up_bytes, coeff, yloc, H);
+            }
+        }
+
+        #pragma omp for schedule(static)
+        for (int i = 0; i < n_hits; i++) {
+            const uint8_t *buf = c->pool + (size_t)hit_arr[i].cache_slot * (size_t)block_bytes;
+            int s = hit_arr[i].slot, n0 = hit_arr[i].blk * neurons_per_block, cnt = neurons_per_block;
+            if (n0 + cnt > I) cnt = I - n0;
+            float p = router_probs[s]; const float *g_slot = g_all + (size_t)s * I;
+            for (int m = 0; m < cnt; m++) {
+                const uint8_t *nbuf = buf + (size_t)m * neuron_bytes;
+                float coeff = p * g_slot[n0 + m] * q4_0_dot_row(nbuf, x, H);
+                q4_1_axpy_col(nbuf + up_bytes, coeff, yloc, H);
+            }
+        }
+    }
+
+    for (int t = 0; t < max_t; t++) {
+        const float *yloc = y_tls + (size_t)t * H;
+        for (int h = 0; h < H; h++) y_out[h] += yloc[h];
+    }
+    if (cand != items) free(cand);
+    if (hit_arr != hits) free(hit_arr);
+    if (miss_arr != misses) free(miss_arr);
+    if (mdst != miss_dst) free(mdst);
+    return err_flag ? -2 : (int64_t)n_misses * (int64_t)block_bytes;
 }

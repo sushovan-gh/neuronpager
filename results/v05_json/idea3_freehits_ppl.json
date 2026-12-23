@@ -1,0 +1,26 @@
+[
+  {
+    "label": "Idea3_Hand_k0.60_FreeHits_10GB(2400MB)",
+    "ppl": 9.2758,
+    "delta_pct": "+0.37%",
+    "sec": 235.1
+  },
+  {
+    "label": "Idea3_Hand_k0.50_FreeHits_8GB(600MB)",
+    "ppl": 9.3466,
+    "delta_pct": "+1.13%",
+    "sec": 301.7
+  },
+  {
+    "label": "Idea3_Hand_k0.50_FreeHits_10GB(2400MB)",
+    "ppl": 9.3561,
+    "delta_pct": "+1.23%",
+    "sec": 209.4
+  },
+  {
+    "label": "Idea2b_Blend5050_k0.60_CacheFree",
+    "ppl": 9.5867,
+    "delta_pct": "+3.73%",
+    "sec": 144.3
+  }
+]
