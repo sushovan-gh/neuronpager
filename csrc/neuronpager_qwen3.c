@@ -13,7 +13,7 @@
 #include <immintrin.h>
 #endif
 
-#include "subexpert_core.c"
+#include "neuronpager_core.c"
 
 static inline double now_sec(void) {
     struct timespec ts;
@@ -148,7 +148,7 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
     // Default: non_expert_parity.bin (SMNE0003: q/v/o=Q4_0, k=Q8_0, matching llama.cpp GGUF!)
     // Override with SMOE_Q8_ATTN=1 to load non_expert_q8.bin (SMNE0001: all Q8_0)
     char path[1024];
-    const char *q8_env = getenv("SMOE_Q8_ATTN");
+    const char *q8_env = (getenv("NP_Q8_ATTN") ? getenv("NP_Q8_ATTN") : getenv("SMOE_Q8_ATTN"));
     int want_q8 = (q8_env && q8_env[0] == '1');
     snprintf(path, sizeof(path), "%s/%s", smoe_dir, want_q8 ? "non_expert_q8.bin" : "non_expert_parity.bin");
     FILE *f = fopen(path, "rb");
@@ -206,9 +206,9 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
 
     size_t gates_sz = (size_t)e->L * e->E * e->I * q4_h;
     e->gates_q4 = (uint8_t *)malloc(gates_sz);
-    const char *q41_env = getenv("SMOE_DOWN_Q41");
+    const char *q41_env = (getenv("NP_DOWN_Q41") ? getenv("NP_DOWN_Q41") : getenv("SMOE_DOWN_Q41"));
     e->down_is_q41 = (q41_env && q41_env[0] == '1') ? 1 : 0;
-    const char *cal_env = getenv("SMOE_CAL_SUFFIX");
+    const char *cal_env = (getenv("NP_CAL_SUFFIX") ? getenv("NP_CAL_SUFFIX") : getenv("SMOE_CAL_SUFFIX"));
     const char *sfx = (cal_env && cal_env[0]) ? cal_env : "";
 
     snprintf(path, sizeof(path), "%s/gates_q4%s.bin", smoe_dir, sfx);
@@ -230,7 +230,7 @@ void *qwen3_create(const char *smoe_dir, int max_seq, int cache_mb, int cache_po
     e->neurons_per_block = e->block_bytes / (int)nb_per_neuron;
     e->blocks_per_expert = (e->I + e->neurons_per_block - 1) / e->neurons_per_block;
 
-    snprintf(path, sizeof(path), "%s/experts%s.smoe", smoe_dir, sfx);
+    snprintf(path, sizeof(path), "%s/experts%s.npg", smoe_dir, sfx); if (access(path, R_OK) != 0) snprintf(path, sizeof(path), "%s/experts%s.smoe", smoe_dir, sfx);
     e->smoe_fd = smoe_open_direct(path, use_direct);
     if (e->smoe_fd < 0) exit(1);
     e->scratch_buf = (uint8_t *)smoe_alloc_aligned((size_t)e->top_k * e->blocks_per_expert * e->block_bytes);

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from subexpert_ssd.runtime import SubExpertEngine, get_peak_rss_mb, read_proc_io
+from neuronpager.runtime import SubExpertEngine, get_peak_rss_mb, read_proc_io
 
 ROOT = Path("/workspace/local-giant-llm")
 SMOE_DIR = ROOT / "models" / "qwen3-30b-smoe"

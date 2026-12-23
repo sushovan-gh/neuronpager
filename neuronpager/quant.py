@@ -1,4 +1,4 @@
-"""Vectorized Q4_0 (group=32, fp16 scale + packed int4) quantization matching csrc/subexpert_core.c."""
+"""Vectorized Q4_0 (group=32, fp16 scale + packed int4) quantization matching csrc/neuronpager_core.c."""
 import numpy as np
 
 

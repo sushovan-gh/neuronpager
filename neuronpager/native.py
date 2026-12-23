@@ -1,10 +1,10 @@
-"""ctypes wrapper for libsubexpert.so (AVX-512 + OpenMP + O_DIRECT + Hot-Block RAM Cache)."""
+"""ctypes wrapper for libneuronpager.so (AVX-512 + OpenMP + O_DIRECT + Hot-Block RAM Cache)."""
 import ctypes
 import subprocess
 from pathlib import Path
 
 _PKG_DIR = Path(__file__).resolve().parent
-_SO_PATH = _PKG_DIR / "libsubexpert.so"
+_SO_PATH = _PKG_DIR / "libneuronpager.so"
 _CSRC_PATH = _PKG_DIR.parent / "csrc" / "subexpert_core.c"
 
 

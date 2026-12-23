@@ -75,7 +75,7 @@ def classify_prompt(text: str) -> str:
 
 
 def load_lib():
-    lib = ctypes.CDLL("/workspace/local-giant-llm/subexpert-ssd/subexpert_ssd/libsubexpert_qwen3.so")
+    lib = ctypes.CDLL("/workspace/local-giant-llm/subexpert-ssd/neuronpager/libneuronpager_qwen3.so")
     lib.qwen3_create.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.qwen3_create.restype = ctypes.c_void_p
     lib.qwen3_set_layer_keeps.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]

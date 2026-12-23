@@ -349,8 +349,8 @@ int64_t subexpert_cached_forward(
     static int g_free_hits = -1;
     static float g_free_hits_max = -1.0f;
     if (g_free_hits < 0) {
-        const char *e = getenv("SMOE_FREE_HITS"); g_free_hits = (e && e[0] == '1') ? 1 : 0;
-        const char *em = getenv("SMOE_FREE_HITS_MAX"); g_free_hits_max = (em && em[0]) ? (float)atof(em) : -1.0f;
+        const char *e = getenv("NP_FREE_HITS"); if (!e) e = getenv("SMOE_FREE_HITS"); g_free_hits = (e && e[0] == '1') ? 1 : 0;
+        const char *em = getenv("NP_FREE_HITS_MAX"); if (!em) em = getenv("SMOE_FREE_HITS_MAX"); g_free_hits_max = (em && em[0]) ? (float)atof(em) : -1.0f;
     }
     if (g_free_hits && c && c->capacity > 0 && k_keep < total_blks) {
         int max_extra = (g_free_hits_max >= 0.0f) ? (int)(k_keep * g_free_hits_max + 0.5f) : (total_blks - k_keep);

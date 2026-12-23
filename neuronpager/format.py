@@ -3,7 +3,8 @@ import json
 import struct
 from dataclasses import dataclass
 
-MAGIC = b"SMOE0001"
+MAGIC = b"NPG10001"
+LEGACY_MAGICS = (b"NPG10001", b"SMOE0001")
 HEADER_BYTES = 4096
 BLOCK_BYTES = 32768
 Q4_GROUP = 32
