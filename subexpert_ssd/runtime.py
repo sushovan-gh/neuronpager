@@ -9,8 +9,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file
-from transformers import AutoConfig, AutoTokenizer, OlmoeForCausalLM
+from transformers import AutoConfig, AutoTokenizer, OlmoeForCausalLM, Qwen3MoeForCausalLM
 from transformers.models.olmoe.modeling_olmoe import OlmoeRotaryEmbedding
+from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeRotaryEmbedding
 
 from .calibrate import solve_adaptive_budgets
 from .format import SmoeLayout
@@ -56,6 +57,7 @@ class SubExpertMoELayer(nn.Module):
         stats: SmoeStats,
         mode: Literal["whole_expert", "subexpert"] = "subexpert",
         keep_ratio: float = 0.50,
+        norm_topk_prob: bool = False,
     ):
         super().__init__()
         self.layer_idx = layer_idx
@@ -70,6 +72,7 @@ class SubExpertMoELayer(nn.Module):
         self.stats = stats
         self.mode = mode
         self.keep_ratio = keep_ratio
+        self.norm_topk_prob = norm_topk_prob
 
         K = layout.top_k
         I = layout.intermediate_size
@@ -100,6 +103,8 @@ class SubExpertMoELayer(nn.Module):
         router_logits = self.gate(flat_x)
         routing_weights = F.softmax(router_logits, dim=-1, dtype=torch.float32)
         top_probs, top_indices = torch.topk(routing_weights, self.layout.top_k, dim=-1)
+        if self.norm_topk_prob:
+            top_probs = top_probs / top_probs.sum(dim=-1, keepdim=True)
 
         T = flat_x.shape[0]
         K = self.layout.top_k
@@ -244,8 +249,10 @@ class SubExpertEngine:
         self.tokenizer = AutoTokenizer.from_pretrained(str(self.smoe_dir))
         non_expert_sd = load_file(str(self.smoe_dir / "non_expert.safetensors"))
 
+        is_qwen3 = (cfg.model_type == "qwen3_moe")
+        norm_topk = bool(getattr(cfg, "norm_topk_prob", False))
         with torch.device("meta"):
-            model = OlmoeForCausalLM(cfg)
+            model = Qwen3MoeForCausalLM(cfg) if is_qwen3 else OlmoeForCausalLM(cfg)
 
         self.moe_layers: list[SubExpertMoELayer] = []
         for L in range(self.layout.num_layers):
@@ -261,12 +268,13 @@ class SubExpertEngine:
                 stats=self.stats,
                 mode=mode,
                 keep_ratio=keep_ratio,
+                norm_topk_prob=norm_topk,
             )
             model.model.layers[L].mlp = moe
             self.moe_layers.append(moe)
 
         model.load_state_dict(non_expert_sd, strict=False, assign=True)
-        model.model.rotary_emb = OlmoeRotaryEmbedding(config=cfg)
+        model.model.rotary_emb = Qwen3MoeRotaryEmbedding(config=cfg) if is_qwen3 else OlmoeRotaryEmbedding(config=cfg)
         model.eval()
         self.model = model
 
