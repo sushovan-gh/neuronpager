@@ -1,0 +1,12 @@
+{
+  "benchmark": "mmlu_0shot_strat",
+  "name": "np_v5_8g",
+  "engine": "neuronpager",
+  "n": 228,
+  "correct": 170,
+  "accuracy": 0.7456140350877193,
+  "ci95_low": 0.6853364557822514,
+  "ci95_high": 0.7977522917628741,
+  "keep": 0.5,
+  "cache_mb": 450
+}

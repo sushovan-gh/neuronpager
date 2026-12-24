@@ -1,0 +1,12 @@
+{
+  "benchmark": "mmlu_0shot_strat",
+  "name": "np_k100_sanity",
+  "engine": "neuronpager",
+  "n": 57,
+  "correct": 41,
+  "accuracy": 0.7192982456140351,
+  "ci95_low": 0.5916980121818388,
+  "ci95_high": 0.8192060072102002,
+  "keep": 1.0,
+  "cache_mb": 5000
+}

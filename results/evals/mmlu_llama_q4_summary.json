@@ -1,0 +1,12 @@
+{
+  "benchmark": "mmlu_0shot_strat",
+  "name": "llama_q4",
+  "engine": "llama",
+  "n": 228,
+  "correct": 173,
+  "accuracy": 0.7587719298245614,
+  "ci95_low": 0.6992466994981962,
+  "ci95_high": 0.8097218023797038,
+  "keep": 0.5,
+  "cache_mb": 2400
+}

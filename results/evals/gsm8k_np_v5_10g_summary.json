@@ -1,0 +1,13 @@
+{
+  "benchmark": "gsm8k_greedy_instruct",
+  "name": "np_v5_10g",
+  "engine": "neuronpager",
+  "n": 100,
+  "correct": 95,
+  "accuracy": 0.95,
+  "ci95_low": 0.8882495301258955,
+  "ci95_high": 0.9784563209820079,
+  "keep": 0.5,
+  "cache_mb": 2400,
+  "max_new": 320
+}
