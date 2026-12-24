@@ -1,0 +1,10 @@
+{
+  "name": "llama.cpp mmap (default repack)",
+  "status": "failed_rc_-9",
+  "mem_avail_before_mb": 13165.4140625,
+  "mem_avail_under_balloon_mb": 10094.734375,
+  "stderr_tail": "0.00.001.004 I llama_completion: llama backend init\n0.00.006.911 I llama_completion: load the model and apply lora adapter, if any\n0.00.457.117 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden\n",
+  "engine_id": "llama_repack",
+  "target_avail_mb": 10100,
+  "timestamp": "2026-12-23 18:59:13 PST"
+}

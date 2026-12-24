@@ -1,0 +1,10 @@
+{
+  "name": "llama.cpp -lm none (no-mmap)",
+  "status": "failed_rc_1",
+  "mem_avail_before_mb": 13389.72265625,
+  "mem_avail_under_balloon_mb": 9998.6953125,
+  "stderr_tail": "uffer of size 17625675776\n0.00.561.028 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CPU buffer of size 17625675776\n0.00.583.908 E llama_model_load: error loading model: unable to allocate CPU buffer\n0.00.583.919 E llama_model_load_from_file_impl: failed to load model\n0.00.583.926 E cmn  common_init_: failed to load model '/workspace/local-giant-llm/models/qwen3-30b-gguf/Qwen_Qwen3-30B-A3B-Instruct-2507-Q4_0.gguf'\n0.00.583.934 E llama_completion: error: unable to create context\n",
+  "engine_id": "llama_nommap",
+  "target_avail_mb": 10100,
+  "timestamp": "2026-12-23 18:58:48 PST"
+}

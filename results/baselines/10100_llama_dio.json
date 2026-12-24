@@ -1,0 +1,10 @@
+{
+  "name": "llama.cpp -lm dio (DirectIO)",
+  "status": "failed_rc_1",
+  "mem_avail_before_mb": 13259.55078125,
+  "mem_avail_under_balloon_mb": 10018.12890625,
+  "stderr_tail": "uffer of size 17625675776\n0.00.505.082 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CPU buffer of size 17625675776\n0.00.526.547 E llama_model_load: error loading model: unable to allocate CPU buffer\n0.00.526.555 E llama_model_load_from_file_impl: failed to load model\n0.00.526.559 E cmn  common_init_: failed to load model '/workspace/local-giant-llm/models/qwen3-30b-gguf/Qwen_Qwen3-30B-A3B-Instruct-2507-Q4_0.gguf'\n0.00.526.564 E llama_completion: error: unable to create context\n",
+  "engine_id": "llama_dio",
+  "target_avail_mb": 10100,
+  "timestamp": "2026-12-23 18:58:51 PST"
+}

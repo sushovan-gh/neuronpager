@@ -1,0 +1,53 @@
+{
+  "name": "llama.cpp mmap --no-repack",
+  "status": "ok",
+  "mem_avail_before_mb": 13486.296875,
+  "mem_avail_under_balloon_mb": 8069.54296875,
+  "decode_tps_mean": 3.0559999999999996,
+  "decode_tps_std": 0.8076694868570929,
+  "ttft_ms_mean": 8375.972,
+  "ttft_ms_std": 1559.9659205957032,
+  "rss_mb_max": 7504.92578125,
+  "ssd_mb_per_tok_mean": 260.26885110294114,
+  "ssd_mb_per_tok_std": 53.008693418783054,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 3.22,
+      "ttft_ms": 10777.82,
+      "rss_mb": 7504.92578125,
+      "ssd_pgpgin_mb_per_tok": 242.3462469362745
+    },
+    {
+      "tag": "math",
+      "decode_tps": 1.95,
+      "ttft_ms": 8167.59,
+      "rss_mb": 7504.92578125,
+      "ssd_pgpgin_mb_per_tok": 334.6568014705882
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 2.69,
+      "ttft_ms": 7973.69,
+      "rss_mb": 7504.92578125,
+      "ssd_pgpgin_mb_per_tok": 278.81752450980395
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 3.28,
+      "ttft_ms": 8518.57,
+      "rss_mb": 7504.92578125,
+      "ssd_pgpgin_mb_per_tok": 256.1331954656863
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 4.14,
+      "ttft_ms": 6442.19,
+      "rss_mb": 7504.92578125,
+      "ssd_pgpgin_mb_per_tok": 189.39048713235294
+    }
+  ],
+  "engine_id": "llama_mmap",
+  "target_avail_mb": 8100,
+  "timestamp": "2026-12-23 19:41:44 PST"
+}

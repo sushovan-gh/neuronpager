@@ -1,0 +1,55 @@
+{
+  "name": "NeuronPager v0.6 G3 (Q2 sel, k=0.50, FH=0.50)",
+  "status": "ok",
+  "mem_avail_before_mb": 13234.859375,
+  "mem_avail_under_balloon_mb": 8316.25390625,
+  "cache_mb": 2600,
+  "decode_tps_mean": 3.8291726685104117,
+  "decode_tps_std": 0.4400088073403336,
+  "ttft_ms_mean": 13183.113442600006,
+  "ttft_ms_std": 3949.868545684021,
+  "rss_mb_max": 7451.73828125,
+  "ssd_mb_per_tok_mean": 167.84938725490196,
+  "ssd_mb_per_tok_std": 28.32371062023462,
+  "hit_rate_pct_mean": 67.5143317276106,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 3.3703043631613343,
+      "ttft_ms": 11269.962034974014,
+      "ssd_mb_per_tok": 129.23370098039214,
+      "hit_rate_pct": 74.98803416370782
+    },
+    {
+      "tag": "math",
+      "decode_tps": 3.96619450570965,
+      "ttft_ms": 13261.250626004767,
+      "ssd_mb_per_tok": 202.4172794117647,
+      "hit_rate_pct": 60.82404172507275
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 3.4458577109882604,
+      "ttft_ms": 19747.537684015697,
+      "ssd_mb_per_tok": 185.36960784313726,
+      "hit_rate_pct": 64.1234580199565
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 3.908313057110224,
+      "ttft_ms": 12312.441098998534,
+      "ssd_mb_per_tok": 169.02230392156864,
+      "hit_rate_pct": 67.28732475208542
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 4.455193705582589,
+      "ttft_ms": 9324.37576900702,
+      "ssd_mb_per_tok": 153.20404411764707,
+      "hit_rate_pct": 70.34879997723053
+    }
+  ],
+  "engine_id": "np_g3",
+  "target_avail_mb": 8100,
+  "timestamp": "2026-12-23 19:51:21 PST"
+}

@@ -1,0 +1,53 @@
+{
+  "name": "Swap-MoE --expert-streaming",
+  "status": "ok",
+  "mem_avail_before_mb": 13249.68359375,
+  "mem_avail_under_balloon_mb": 10089.390625,
+  "decode_tps_mean": 8.104000000000001,
+  "decode_tps_std": 2.1607244155606704,
+  "ttft_ms_mean": 4050.9920000000006,
+  "ttft_ms_std": 943.0448342311196,
+  "rss_mb_max": 9562.08984375,
+  "ssd_mb_per_tok_mean": 72.58140931372549,
+  "ssd_mb_per_tok_std": 29.36937519730609,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 9.17,
+      "ttft_ms": 3413.69,
+      "rss_mb": 9562.08984375,
+      "ssd_pgpgin_mb_per_tok": 65.17284007352941
+    },
+    {
+      "tag": "math",
+      "decode_tps": 5.44,
+      "ttft_ms": 5353.51,
+      "rss_mb": 9562.08984375,
+      "ssd_pgpgin_mb_per_tok": 118.60533088235294
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 7.62,
+      "ttft_ms": 4690.54,
+      "rss_mb": 9562.08984375,
+      "ssd_pgpgin_mb_per_tok": 79.18982843137255
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 7.14,
+      "ttft_ms": 3710.38,
+      "rss_mb": 9562.08984375,
+      "ssd_pgpgin_mb_per_tok": 60.238082107843134
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 11.15,
+      "ttft_ms": 3086.84,
+      "rss_mb": 9562.08984375,
+      "ssd_pgpgin_mb_per_tok": 39.70096507352941
+    }
+  ],
+  "engine_id": "swapmoe_stream",
+  "target_avail_mb": 10100,
+  "timestamp": "2026-12-23 19:12:52 PST"
+}
