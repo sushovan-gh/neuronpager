@@ -2,6 +2,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/neuronpager.svg)](https://pypi.org/project/neuronpager/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/sushovan-gh/neuronpager/blob/main/LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25611680.svg)](https://doi.org/10.5281/zenodo.25611680)
 
 **Sub-expert 32 KB SSD paging (`.npg`) and standalone C99/AVX-512 runtime for running Mixture-of-Experts (MoE) LLMs beyond physical RAM on consumer hardware.**
 
@@ -146,14 +147,17 @@ python benchmarks/analyze_evals.py
 
 ## Citation
 
-See `CITATION.cff` or cite:
+**How to cite:** Mandal, S. (2026). *NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference* (v0.6.1). Zenodo. https://doi.org/10.5281/zenodo.25611680
+
+See `CITATION.cff` or use BibTeX:
 
 ```bibtex
 @software{mandal2026neuronpager,
   author  = {Mandal, Sushovan},
   title   = {NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference},
   year    = {2026},
-  version = {0.6.0},
+  version = {0.6.1},
+  doi     = {10.5281/zenodo.25611680},
   url     = {https://github.com/sushovan-gh/neuronpager}
 }
 ```

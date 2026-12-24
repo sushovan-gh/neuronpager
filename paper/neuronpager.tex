@@ -228,7 +228,9 @@ Preloading domain-specific hot blocks (\texttt{code}, \texttt{math}, \texttt{cha
 \end{itemize}
 
 \section{Conclusion}
-NeuronPager demonstrates that sub-expert 32\,KB \texttt{O\_DIRECT} SSD paging is not a universal win when an MoE model's active working set fits comfortably in OS page cache (where \texttt{Swap-MoE --expert-streaming} wins at 1.09$\times$ vs.\ NeuronPager's 0.85$\times$ on Qwen3-30B at 10.1\,GB), but delivers substantial, lossless decode speedups once physical RAM pressure induces \texttt{mmap} thrashing---especially on wider-expert MoE architectures, reaching \textbf{3.57$\times$} (57\% RAM) and \textbf{3.09$\times$} (46\% RAM) at $-0.09\%$ WikiText-2 PPL on \texttt{DeepSeek-V2-Lite-Chat}, and \textbf{1.25$\times$} at 46\% RAM on \texttt{Qwen3-30B-A3B} with intact MMLU and GSM8K accuracy. All code, converters, benchmark harnesses, and raw JSON logs are publicly available under Apache-2.0 at \url{https://github.com/sushovan-gh/neuronpager}.
+NeuronPager demonstrates that sub-expert 32\,KB \texttt{O\_DIRECT} SSD paging is not a universal win when an MoE model's active working set fits comfortably in OS page cache (where \texttt{Swap-MoE --expert-streaming} wins at 1.09$\times$ vs.\ NeuronPager's 0.85$\times$ on Qwen3-30B at 10.1\,GB), but delivers substantial, lossless decode speedups once physical RAM pressure induces \texttt{mmap} thrashing---especially on wider-expert MoE architectures, reaching \textbf{3.57$\times$} (57\% RAM) and \textbf{3.09$\times$} (46\% RAM) at $-0.09\%$ WikiText-2 PPL on \texttt{DeepSeek-V2-Lite-Chat}, and \textbf{1.25$\times$} at 46\% RAM on \texttt{Qwen3-30B-A3B} with intact MMLU and GSM8K accuracy. 
+
+\paragraph{Code Availability.} All code, converters, benchmark harnesses, and raw JSON logs are publicly available under Apache-2.0 at \url{https://github.com/sushovan-gh/neuronpager}, installable from PyPI (\texttt{pip install neuronpager}), and archived on Zenodo at DOI \href{https://doi.org/10.5281/zenodo.25611680}{10.5281/zenodo.25611680}.
 
 \bibliographystyle{plainnat}
 \bibliography{references}

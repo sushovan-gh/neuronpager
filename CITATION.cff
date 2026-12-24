@@ -2,7 +2,8 @@ cff-version: 1.2.0
 message: "If you use NeuronPager in your research or software, please cite it as below."
 title: "NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference"
 type: software
-version: "0.6.0"
+version: "0.6.1"
+doi: "10.5281/zenodo.25611680"
 date-released: "2026-12-24"
 license: Apache-2.0
 repository-code: "https://github.com/sushovan-gh/neuronpager"
