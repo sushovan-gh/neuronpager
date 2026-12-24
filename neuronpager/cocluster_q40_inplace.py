@@ -58,7 +58,7 @@ def main():
     print(f"Config: L={L}, E={E}, I={I}, H={H}, npb={neurons_per_block}, bpe={blocks_per_expert}", flush=True)
 
     # Step 1: Collect 32-bin activation sketch on original Q4_0 experts.smoe
-    lib = ctypes.CDLL("/workspace/local-giant-llm/subexpert-ssd/neuronpager/libneuronpager_qwen3.so")
+    lib = ctypes.CDLL(str(Path(__file__).resolve().parent / "libneuronpager_qwen3.so"))
     lib.qwen3_create.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.qwen3_create.restype = ctypes.c_void_p
     lib.qwen3_set_mode.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_float]

@@ -1,0 +1,28 @@
+{
+  "title": "NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference",
+  "upload_type": "software",
+  "description": "NeuronPager is an open-source sub-expert 32 KB SSD paging format (.npg) and standalone C99/AVX-512/OpenMP runtime for running off-the-shelf SwiGLU Mixture-of-Experts (MoE) large language models beyond physical RAM on consumer Linux hardware. It keeps per-expert gate projections in RAM (4-bit Q4_0 or 2-bit Q2_1_G64 selector), bundles paired up/down neuron weights into 32 KB O_DIRECT-aligned NVMe blocks, and fetches only the top-k active sub-expert blocks with a bounded Clock-LRU cache and capped FreeHits.",
+  "creators": [
+    {
+      "name": "Mandal, Sushovan",
+      "affiliation": "Independent Researcher",
+      "orcid": "0009-0007-6603-7833"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "large language models",
+    "mixture of experts",
+    "ssd offloading",
+    "quantization",
+    "inference",
+    "avx512"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://pypi.org/project/neuronpager/0.6.0/",
+      "relation": "isIdenticalTo",
+      "scheme": "url"
+    }
+  ]
+}

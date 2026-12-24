@@ -180,7 +180,7 @@ def main():
     tok = AutoTokenizer.from_pretrained(str(smoe_dir))
     cids = tok.encode(CALIB_TEXT, add_special_tokens=False)[:384]
 
-    lib = ctypes.CDLL("/workspace/local-giant-llm/subexpert-ssd/neuronpager/libneuronpager_qwen3.so")
+    lib = ctypes.CDLL(str(Path(__file__).resolve().parent / "libneuronpager_qwen3.so"))
     lib.qwen3_create.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.qwen3_create.restype = ctypes.c_void_p
     lib.qwen3_set_mode.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_float]

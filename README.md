@@ -1,9 +1,13 @@
 # NeuronPager
 
+[![PyPI version](https://img.shields.io/pypi/v/neuronpager.svg)](https://pypi.org/project/neuronpager/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/sushovan-gh/neuronpager/blob/main/LICENSE)
+
 **Sub-expert 32 KB SSD paging (`.npg`) and standalone C99/AVX-512 runtime for running Mixture-of-Experts (MoE) LLMs beyond physical RAM on consumer hardware.**
 
 **Author:** Sushovan Mandal, Independent Researcher (ORCID: [0009-0007-6603-7833](https://orcid.org/0009-0007-6603-7833))  
-**License:** Apache-2.0
+**License:** Apache-2.0  
+**Status:** Benchmark-grade research prototype (CPU-only Linux x86-64; AVX-512F + F16C recommended, AVX2/scalar fallbacks compile on other Linux CPUs)
 
 ---
 
@@ -82,18 +86,27 @@ Full paired statistics in `benchmarks/RESULTS_EVALS.md` and `results/evals/paire
 
 ## Installation & Build
 
-Requirements: Linux (x86_64 with AVX-512F + F16C), `gcc` with OpenMP, Python 3.10+.
+Requirements: **Linux** (uses `O_DIRECT`, `pread`, and `posix_memalign`), a C99 compiler with OpenMP (`gcc` / `libgomp`), and Python 3.10+. For benchmark throughput, an **x86-64 CPU with AVX-512F + F16C** is recommended (AVX2 and scalar C fallbacks are built automatically when `-march=native` targets other Linux CPUs).
+
+### From PyPI
+
+```bash
+pip install neuronpager
+```
+
+`pip install neuronpager` installs from source and compiles the three native shared libraries (`libneuronpager.so`, `libneuronpager_qwen3.so`, `libneuronpager_deepseek2.so`) with `-O3 -march=native -fopenmp` for your CPU. To also install the optional GGUF / PyTorch / Hugging Face conversion dependencies:
+
+```bash
+pip install "neuronpager[full]"
+```
+
+### From Source
 
 ```bash
 git clone https://github.com/sushovan-gh/neuronpager.git
 cd neuronpager
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
-
-# Compile the standalone C99/AVX-512 engines
-gcc -O3 -march=native -fopenmp -shared -fPIC csrc/neuronpager_core.c -lm -o neuronpager/libneuronpager.so
-gcc -O3 -march=native -fopenmp -shared -fPIC csrc/neuronpager_qwen3.c -lm -o neuronpager/libneuronpager_qwen3.so
-gcc -O3 -march=native -fopenmp -shared -fPIC csrc/neuronpager_deepseek2.c -lm -o neuronpager/libneuronpager_deepseek2.so
+pip install -e ".[full]"
 ```
 
 ---

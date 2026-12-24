@@ -1,11 +1,65 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuronpager"
 version = "0.6.0"
-description = "NeuronPager: gate-split, 32 KB neuron-bundled (.npg) SSD format and streaming runtime for off-the-shelf SwiGLU MoE models"
-authors = [{name = "Sushovan Mandal"}]
+description = "Sub-expert 32 KB SSD paging (.npg) and standalone C99/AVX-512 runtime for memory-constrained Mixture-of-Experts LLM inference"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Sushovan Mandal"},
+]
 requires-python = ">=3.10"
-dependencies = ["numpy", "torch", "transformers", "safetensors", "huggingface_hub"]
+keywords = [
+    "llm",
+    "moe",
+    "mixture-of-experts",
+    "ssd",
+    "offloading",
+    "quantization",
+    "inference",
+    "avx512",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: C",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+convert = [
+    "gguf",
+    "safetensors",
+    "torch",
+    "transformers",
+    "huggingface_hub",
+]
+full = [
+    "gguf",
+    "safetensors",
+    "torch",
+    "transformers",
+    "huggingface_hub",
+]
+
+[project.urls]
+Homepage = "https://github.com/sushovan-gh/neuronpager"
+Repository = "https://github.com/sushovan-gh/neuronpager"
+Issues = "https://github.com/sushovan-gh/neuronpager/issues"
+
+[tool.setuptools.packages.find]
+include = ["neuronpager*"]
