@@ -1,0 +1,41 @@
+{
+  "llama_cpp_q4_0": {
+    "ppl": 9.8269,
+    "note": "llama-perplexity -c 256 --chunks 4 --no-repack"
+  },
+  "np_k100_whole": {
+    "k": 1.0,
+    "free_hits_max": 0.0,
+    "whole": true,
+    "ppl": 9.8596,
+    "elapsed_s": 185.5
+  },
+  "np_k060_fh050": {
+    "k": 0.6,
+    "free_hits_max": 0.5,
+    "whole": false,
+    "ppl": 9.8185,
+    "elapsed_s": 114.8
+  },
+  "np_k050_fh050": {
+    "k": 0.5,
+    "free_hits_max": 0.5,
+    "whole": false,
+    "ppl": 10.0716,
+    "elapsed_s": 87.1
+  },
+  "np_k040_fh050": {
+    "k": 0.4,
+    "free_hits_max": 0.5,
+    "whole": false,
+    "ppl": 10.5854,
+    "elapsed_s": 66.8
+  },
+  "np_k050_fh000": {
+    "k": 0.5,
+    "free_hits_max": 0.0,
+    "whole": false,
+    "ppl": 10.0248,
+    "elapsed_s": 82.3
+  }
+}

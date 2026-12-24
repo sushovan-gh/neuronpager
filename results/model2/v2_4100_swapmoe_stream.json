@@ -1,0 +1,56 @@
+{
+  "name": "Swap-MoE --expert-streaming (-c 512)",
+  "status": "ok",
+  "balloon_alive": true,
+  "ctx_len": 512,
+  "mem_avail_before_mb": 13286.84765625,
+  "mem_avail_under_balloon_mb": 4075.20703125,
+  "decode_tps_mean": 1.7899999999999998,
+  "decode_tps_std": 0.09460443964212259,
+  "ttft_ms_mean": 4819.946000000001,
+  "ttft_ms_std": 312.9246700565487,
+  "rss_mb_max": 3694.75390625,
+  "ssd_mb_per_tok_mean": 456.7381525735294,
+  "ssd_mb_per_tok_std": 44.56873727900861,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 1.63,
+      "ttft_ms": 4366.22,
+      "rss_mb": 3621.03515625,
+      "ssd_pgpgin_mb_per_tok": 534.107199754902
+    },
+    {
+      "tag": "math",
+      "decode_tps": 1.86,
+      "ttft_ms": 4772.52,
+      "rss_mb": 3621.03515625,
+      "ssd_pgpgin_mb_per_tok": 439.37532169117645
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 1.85,
+      "ttft_ms": 4948.49,
+      "rss_mb": 3621.03515625,
+      "ssd_pgpgin_mb_per_tok": 438.0995404411765
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 1.78,
+      "ttft_ms": 5227.19,
+      "rss_mb": 3621.03515625,
+      "ssd_pgpgin_mb_per_tok": 451.13769914215686
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 1.83,
+      "ttft_ms": 4785.31,
+      "rss_mb": 3694.75390625,
+      "ssd_pgpgin_mb_per_tok": 420.9710018382353
+    }
+  ],
+  "engine_key": "swapmoe_stream",
+  "target_avail_mb": 4100,
+  "n_gen": 256,
+  "threads": 8
+}

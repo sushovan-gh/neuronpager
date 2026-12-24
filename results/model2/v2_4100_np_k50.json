@@ -1,0 +1,100 @@
+{
+  "name": "NeuronPager v0.5 (k=0.50, FH=0.50)",
+  "status": "ok",
+  "balloon_alive": true,
+  "ctx_len": 512,
+  "mem_avail_before_mb": 13280.09765625,
+  "mem_avail_under_balloon_mb": 4047.65625,
+  "cache_mb": 128,
+  "keep": 0.5,
+  "free_hits_max": 0.5,
+  "decode_tps_mean": 2.719068601222509,
+  "decode_tps_std": 1.0684844696226923,
+  "ttft_ms_mean": 9017.309844790725,
+  "ttft_ms_std": 1999.5462050954181,
+  "rss_mb_max": 3599.09765625,
+  "ssd_mb_per_tok_mean": 246.1875,
+  "ssd_mb_per_tok_std": 0.0,
+  "hit_rate_pct_mean": 0.0,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 2.39430797442458,
+      "ttft_ms": 7400.211429980118,
+      "ssd_mb_per_tok": 246.1875,
+      "hit_rate_pct": 0.0,
+      "timings_s": [
+        23.706,
+        2.601,
+        3.267,
+        47.899,
+        21.482,
+        7.329
+      ]
+    },
+    {
+      "tag": "math",
+      "decode_tps": 4.567273170685866,
+      "ttft_ms": 7688.46276999102,
+      "ssd_mb_per_tok": 246.1875,
+      "hit_rate_pct": 0.0,
+      "timings_s": [
+        3.446,
+        0.244,
+        2.114,
+        45.067,
+        3.332,
+        1.592
+      ]
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 2.6280902612327592,
+      "ttft_ms": 11210.710082988953,
+      "ssd_mb_per_tok": 246.1875,
+      "hit_rate_pct": 0.0,
+      "timings_s": [
+        19.933,
+        2.26,
+        3.011,
+        46.026,
+        17.984,
+        7.562
+      ]
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 1.9285029598193757,
+      "ttft_ms": 11198.815348994685,
+      "ssd_mb_per_tok": 246.1875,
+      "hit_rate_pct": 0.0,
+      "timings_s": [
+        33.085,
+        3.653,
+        3.322,
+        47.794,
+        31.679,
+        12.308
+      ]
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 2.0771686399499667,
+      "ttft_ms": 7588.349591998849,
+      "ssd_mb_per_tok": 246.1875,
+      "hit_rate_pct": 0.0,
+      "timings_s": [
+        29.982,
+        3.345,
+        3.164,
+        47.095,
+        27.959,
+        10.829
+      ]
+    }
+  ],
+  "engine_key": "np_k50",
+  "target_avail_mb": 4100,
+  "n_gen": 256,
+  "threads": 8
+}

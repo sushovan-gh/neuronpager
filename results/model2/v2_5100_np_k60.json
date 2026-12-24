@@ -1,0 +1,100 @@
+{
+  "name": "NeuronPager v0.5 (k=0.60, FH=0.50)",
+  "status": "ok",
+  "balloon_alive": true,
+  "ctx_len": 512,
+  "mem_avail_before_mb": 13206.88671875,
+  "mem_avail_under_balloon_mb": 4982.7734375,
+  "cache_mb": 850,
+  "keep": 0.6,
+  "free_hits_max": 0.5,
+  "decode_tps_mean": 7.37478053663385,
+  "decode_tps_std": 0.4472602973692826,
+  "ttft_ms_mean": 5235.0092609995045,
+  "ttft_ms_std": 1374.746217606197,
+  "rss_mb_max": 4436.18359375,
+  "ssd_mb_per_tok_mean": 184.88186274509803,
+  "ssd_mb_per_tok_std": 18.049041934874452,
+  "hit_rate_pct_mean": 37.48711318847065,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 7.050991044387565,
+      "ttft_ms": 3971.9482389918994,
+      "ssd_mb_per_tok": 216.55392156862746,
+      "hit_rate_pct": 26.778048497505512,
+      "timings_s": [
+        2.531,
+        0.123,
+        1.99,
+        27.623,
+        2.543,
+        1.343
+      ]
+    },
+    {
+      "tag": "math",
+      "decode_tps": 7.903314525415614,
+      "ttft_ms": 4275.495234003756,
+      "ssd_mb_per_tok": 182.59019607843138,
+      "hit_rate_pct": 38.2619793479522,
+      "timings_s": [
+        2.383,
+        0.096,
+        1.937,
+        23.99,
+        2.528,
+        1.321
+      ]
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 6.79840873381564,
+      "ttft_ms": 6415.017841994995,
+      "ssd_mb_per_tok": 172.9639705882353,
+      "hit_rate_pct": 41.51683158470489,
+      "timings_s": [
+        4.153,
+        0.369,
+        2.231,
+        25.031,
+        4.272,
+        1.414
+      ]
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 7.474799669689795,
+      "ttft_ms": 7002.852895995602,
+      "ssd_mb_per_tok": 175.83835784313726,
+      "hit_rate_pct": 40.544933949911325,
+      "timings_s": [
+        2.745,
+        0.122,
+        2.018,
+        24.675,
+        3.156,
+        1.358
+      ]
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 7.646388709860634,
+      "ttft_ms": 4509.7320940112695,
+      "ssd_mb_per_tok": 176.46286764705883,
+      "hit_rate_pct": 40.33377256227935,
+      "timings_s": [
+        2.572,
+        0.099,
+        2.012,
+        24.387,
+        2.862,
+        1.38
+      ]
+    }
+  ],
+  "engine_key": "np_k60",
+  "target_avail_mb": 5100,
+  "n_gen": 256,
+  "threads": 8
+}

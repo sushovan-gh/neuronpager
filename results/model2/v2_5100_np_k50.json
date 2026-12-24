@@ -1,0 +1,100 @@
+{
+  "name": "NeuronPager v0.5 (k=0.50, FH=0.50)",
+  "status": "ok",
+  "balloon_alive": true,
+  "ctx_len": 512,
+  "mem_avail_before_mb": 13259.98828125,
+  "mem_avail_under_balloon_mb": 5068.96484375,
+  "cache_mb": 850,
+  "keep": 0.5,
+  "free_hits_max": 0.5,
+  "decode_tps_mean": 6.613003178374991,
+  "decode_tps_std": 0.4503520646687305,
+  "ttft_ms_mean": 5726.484314800473,
+  "ttft_ms_std": 1532.1801356843,
+  "rss_mb_max": 4436.34765625,
+  "ssd_mb_per_tok_mean": 147.85443627450982,
+  "ssd_mb_per_tok_std": 12.850903274474652,
+  "hit_rate_pct_mean": 39.94234627082618,
+  "per_prompt": [
+    {
+      "tag": "code",
+      "decode_tps": 6.16760580174939,
+      "ttft_ms": 4373.7356520141475,
+      "ssd_mb_per_tok": 170.46924019607843,
+      "hit_rate_pct": 30.756338077246635,
+      "timings_s": [
+        2.329,
+        0.08,
+        2.012,
+        33.022,
+        2.489,
+        1.401
+      ]
+    },
+    {
+      "tag": "math",
+      "decode_tps": 6.912407440217211,
+      "ttft_ms": 4724.666959984461,
+      "ssd_mb_per_tok": 140.14387254901962,
+      "hit_rate_pct": 43.07433458277954,
+      "timings_s": [
+        2.684,
+        0.171,
+        2.08,
+        27.957,
+        2.58,
+        1.406
+      ]
+    },
+    {
+      "tag": "chat",
+      "decode_tps": 6.079293812817311,
+      "ttft_ms": 7716.064820997417,
+      "ssd_mb_per_tok": 139.86605392156864,
+      "hit_rate_pct": 43.18718297169084,
+      "timings_s": [
+        4.302,
+        0.427,
+        2.3,
+        29.346,
+        4.123,
+        1.434
+      ]
+    },
+    {
+      "tag": "tech",
+      "decode_tps": 6.892015386187893,
+      "ttft_ms": 7034.076869022101,
+      "ssd_mb_per_tok": 145.3894607843137,
+      "hit_rate_pct": 40.94360567278447,
+      "timings_s": [
+        2.51,
+        0.12,
+        1.996,
+        28.52,
+        2.486,
+        1.355
+      ]
+    },
+    {
+      "tag": "prose",
+      "decode_tps": 7.01369345090315,
+      "ttft_ms": 4783.877271984238,
+      "ssd_mb_per_tok": 143.40355392156863,
+      "hit_rate_pct": 41.75027004962939,
+      "timings_s": [
+        2.295,
+        0.078,
+        1.989,
+        28.188,
+        2.412,
+        1.383
+      ]
+    }
+  ],
+  "engine_key": "np_k50",
+  "target_avail_mb": 5100,
+  "n_gen": 256,
+  "threads": 8
+}
