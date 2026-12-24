@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use NeuronPager in your research or software, please cite it as below."
+title: "NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference"
+type: software
+version: "0.6.0"
+date-released: "2026-12-24"
+license: Apache-2.0
+repository-code: "https://github.com/sushovan-gh/neuronpager"
+authors:
+  - family-names: "Mandal"
+    given-names: "Sushovan"
+    affiliation: "Independent Researcher"
+    orcid: "https://orcid.org/0009-0007-6603-7833"
+keywords:
+  - mixture-of-experts
+  - llm-inference
+  - ssd-offloading
+  - activation-sparsity
+  - quantization
+  - o-direct
