@@ -1,0 +1,236 @@
+\documentclass[11pt,twocolumn]{article}
+
+\usepackage[margin=0.78in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\title{\textbf{NeuronPager: Sub-Expert SSD Paging for Memory-Constrained Mixture-of-Experts LLM Inference}}
+
+\author{
+  Sushovan Mandal\\
+  Independent Researcher\\
+  ORCID: \href{https://orcid.org/0009-0007-6603-7833}{0009-0007-6603-7833}\\
+  \texttt{https://github.com/sushovan-gh/neuronpager}
+}
+\date{December 24, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Running open-weight Mixture-of-Experts (MoE) large language models that exceed physical RAM on a single consumer machine remains bottlenecked by flash storage I/O. Existing CPU-only offloading runtimes such as \texttt{llama.cpp} \texttt{mmap} and \texttt{Swap-MoE} treat each routed expert as an atomic I/O unit, reading 100\% of every activated expert from SSD on a cache miss and suffering severe OS page-cache thrashing under tight memory budgets. We present \textbf{NeuronPager}, a gate-split, 32\,KB neuron-bundled SSD format (\texttt{.npg}) and standalone C99/AVX-512 streaming runtime that exploits intra-expert SwiGLU activation sparsity at the storage layer without retraining. NeuronPager keeps each expert's gate projection (4-bit \texttt{Q4\_0}, or a 2.5-bit \texttt{Q2\_1\_G64} selector in its G3 layout) in RAM, scores 32\,KB blocks of paired \texttt{(W\_up, W\_down)} neuron weights online, streams only the top-$k$ fraction of blocks via parallel ascending-offset \texttt{O\_DIRECT} reads into a bounded Clock-LRU cache, and includes already-cached tail blocks at zero extra I/O via capped FreeHits ($\mathrm{FH}$). We evaluate NeuronPager under strict pinned-page memory-balloon caps (46\% and 57\% of model size, zero swap, CPU-only Linux) on two distinct MoE architectures: \texttt{DeepSeek-V2-Lite-Chat} (15.7B, $I_{\text{moe}}=1408$) and \texttt{Qwen3-30B-A3B} (30.5B, $I_{\text{moe}}=768$). On \texttt{DeepSeek-V2-Lite-Chat}, where wider experts cause \texttt{mmap} engines to read 385--488\,MB/tok, NeuronPager at $k=0.60, \mathrm{FH}=0.50$ achieves \textbf{3.57$\times$} decode speedup at 5.1\,GB (7.37 vs.\ 2.07\,tok/s) and \textbf{3.09$\times$} at 4.1\,GB (5.53 vs.\ 1.79\,tok/s) at lossless WikiText-2 perplexity ($-0.09\%$). On \texttt{Qwen3-30B-A3B}, results are regime-dependent: NeuronPager loses at 10.1\,GB (\textbf{0.85$\times$}, where \texttt{Swap-MoE --expert-streaming} wins at \textbf{1.09$\times$}), but reverses the ranking at 8.1\,GB where G3 reaches \textbf{1.25$\times$} (3.83 vs.\ 3.06\,tok/s, falling short of a 1.5$\times$ target) while preserving downstream accuracy on 228-question MMLU ($+0.00$ to $+0.44$\,pp) and 100-question GSM8K ($-1.00$ to $+0.00$\,pp, McNemar $p \ge 0.629$). We report all negative results plainly, including slower unbatched TTFT, direct 2-bit gate compute failure ($+14.02\%$ PPL), and untested 100B+ scaling.
+\end{abstract}
+
+\section{Introduction}
+Open-weight Mixture-of-Experts (MoE) language models such as DeepSeek-V2~\citep{deepseek2024v2} and Qwen3-MoE~\citep{yang2025qwen3} decouple total parameter capacity from per-token floating-point operations by routing each token to a small subset of experts. While sparse routing makes CPU-only compute feasible on a laptop or workstation, total weight footprint still exceeds physical RAM on consumer machines: a 4-bit quantized 30B--100B+ MoE model occupies 17--65\,GB on disk.
+
+When an MoE model spills out of RAM onto NVMe flash, standard CPU runtimes such as \texttt{llama.cpp}~\citep{llamacpp} rely on operating-system \texttt{mmap} demand paging, while extensions such as \texttt{Swap-MoE}~\citep{swapmoe} disable startup readahead or explicitly manage whole-expert residency. Both approaches share a fundamental granularity limit: \textbf{they treat each routed expert as an indivisible I/O unit}. Whenever a routed expert misses in RAM, the runtime reads 100\% of its \texttt{W\_gate}, \texttt{W\_up}, and \texttt{W\_down} weights from SSD---even though SwiGLU feed-forward blocks~\citep{shazeer2020glu} exhibit strong intra-expert activation sparsity where a substantial fraction of intermediate neurons contribute negligibly to the output.
+
+\textbf{NeuronPager} investigates whether moving sub-expert SwiGLU sparsity down to the SSD block layout yields real end-to-end speedups under strict physical RAM caps on CPU-only Linux without retraining. Our contributions are:
+\begin{enumerate}
+  \item \textbf{Gate-Split \texttt{.npg} Storage Format and C99/AVX-512 Runtime:} We bundle paired neuron weights $(W_{\text{up}}[j], W_{\text{down}}[:, j])$ into 32\,KB \texttt{O\_DIRECT}-aligned SSD blocks, keep \texttt{W\_gate} in RAM for online top-$k$ block selection, and combine parallel ascending-offset \texttt{pread()} streaming with a bounded Clock-LRU cache and capped \emph{FreeHits} ($\mathrm{FH}$).
+  \item \textbf{2-Bit G3 Selector Architecture:} We show empirically that using 2-bit \texttt{W\_gate} directly in SwiGLU compute fails catastrophically ($+14.02\%$ PPL), and introduce the G3 layout separating a 2.50\,bpw \texttt{Q2\_1\_G64} RAM selector from full \texttt{Q4\_0} gates stored inside each 32\,KB SSD block.
+  \item \textbf{Rigorous, Honest Evaluation Across Two MoE Families:} Under identical pinned-page memory-balloon caps (57\% and 46\% of model size, zero swap), we benchmark NeuronPager against \texttt{llama.cpp} and \texttt{Swap-MoE} on \texttt{DeepSeek-V2-Lite-Chat} and \texttt{Qwen3-30B-A3B}, alongside paired MMLU and GSM8K evaluations. We document both strong wins (\textbf{3.09--3.57$\times$} lossless on DeepSeek-V2-Lite) and clear negative results (\textbf{0.85$\times$} at 10.1\,GB on Qwen3-30B, missed 1.5$\times$ Qwen3 target, slower TTFT).
+\end{enumerate}
+
+\section{Related Work}
+\paragraph{Whole-Expert and Layer Offloading.}
+\texttt{llama.cpp}~\citep{llamacpp} supports \texttt{mmap} offloading on CPU, relying on the OS page cache. \texttt{Swap-MoE}~\citep{swapmoe} patches \texttt{llama.cpp} with \texttt{--expert-streaming} (skipping startup \texttt{MADV\_WILLNEED}), \texttt{--expert-keep-recent}, and \texttt{--expert-prefetch}, reducing page-cache thrashing while remaining whole-expert. \texttt{S-MoE}~\citep{smoe} streams whole experts via macOS \texttt{F\_NOCACHE} and Apple Metal. \texttt{FlexGen}~\citep{sheng2023flexgen} optimizes high-batch throughput across GPU, CPU RAM, and disk via linear programming, targeting offline batching rather than single-stream low-latency decode. \texttt{MoE-Infinity}~\citep{xue2024moeinfinity} and \texttt{KTransformers}~\citep{chen2025ktransformers} accelerate MoE inference via sparsity-aware expert caching and CPU/GPU hybrid execution, but both require a CUDA GPU (\texttt{KTransformers} does not support pure-CPU attention). \texttt{fMoE}~\citep{yu2025fmoe} uses semantic-hint prefetching over PCIe, and \texttt{SliceMoE}~\citep{choi2025slicemoe} introduces bit-sliced expert caching with predictive warmup during prefill.
+
+\paragraph{Activation Sparsity and Flash-Aware Neuron Bundling.}
+\emph{LLM in a flash}~\citep{alizadeh2023llminaflash} pioneered bundling paired FFN neuron weights into contiguous flash reads with windowing for ReLU dense models. \texttt{PowerInfer}~\citep{song2023powerinfer} and \texttt{PowerInfer-2}~\citep{xue2024powerinfer2} exploit power-law neuron locality via offline hot/cold splits and flash-resident neuron clusters on GPUs and smartphones. NeuronPager extends flash-aligned neuron bundling to \emph{off-the-shelf SwiGLU MoE models} without training auxiliary predictors: by keeping the expert gate matrix (or a 2-bit selector) in RAM, the model's own \texttt{SiLU(W\_gate $\cdot$ x)} gate serves as an exact zero-training sub-expert predictor.
+
+\section{Method: NeuronPager}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig_architecture.pdf}
+  \caption{NeuronPager architecture. In v0.5, 4-bit \texttt{Q4\_0} gates stay resident in RAM while paired $(W_{\text{up}}[j], W_{\text{down}}[:, j])$ neurons are stored in 32\,KB \texttt{O\_DIRECT}-aligned \texttt{.npg} blocks on NVMe. In G3 (v0.6), a 2.50\,bpw \texttt{Q2\_1\_G64} RAM selector ranks blocks while full \texttt{Q4\_0} gates move into the 32\,KB SSD blocks. Cache hits and capped FreeHits execute directly from the bounded Clock-LRU pool.}
+  \label{fig:arch}
+\end{figure*}
+
+Figure~\ref{fig:arch} summarizes NeuronPager's storage layout and runtime pipeline.
+
+\subsection{Gate-Split \texorpdfstring{\texttt{.npg}}{.npg} Binary Format}
+An \texttt{.npg} file (magic \texttt{NPG10001}) begins with a 4,096-byte aligned JSON metadata header followed by contiguous per-expert arrays of \textbf{32,768-byte (32\,KB)} \texttt{O\_DIRECT}-aligned blocks. Each row of a \texttt{Q4\_0} matrix with hidden dimension $H$ occupies $(H/32)\times 18$ bytes (2-byte FP16 scale + 16-byte packed 4-bit nibbles per 32-weight group).
+
+\paragraph{2-Matrix Layout (v0.5).}
+For each routed expert $(l, e)$, \texttt{W\_gate} is stored separately in a RAM-resident file (\texttt{gates\_q4.bin}). On SSD, each neuron $j \in [0, I_{\text{moe}})$ bundles its row $W_{\text{up}}[j]$ and transposed column $W_{\text{down}}[:, j]$ contiguously ($2 \times \text{row\_bytes}$). On both \texttt{Qwen3-30B-A3B} and \texttt{DeepSeek-V2-Lite-Chat} ($H=2048$, $\text{row\_bytes}=1,152$\,B, $\text{neuron\_bytes}=2,304$\,B), each 32\,KB block holds $\lfloor 32768/2304 \rfloor = 14$ neurons (32,256\,B payload + 512\,B padding = 1.6\% overhead), yielding 55 blocks/expert for Qwen3 ($I_{\text{moe}}=768$) and 101 blocks/expert for DeepSeek-V2-Lite ($I_{\text{moe}}=1408$).
+
+\paragraph{3-Matrix G3 Layout (v0.6).}
+At tight RAM caps (e.g., 8.1\,GB on Qwen3-30B), pinning 4-bit \texttt{gates\_q4.bin} (5.06\,GiB) plus non-expert weights (1.60\,GiB) leaves only 450\,MB for the block cache. In G3, we quantize the RAM gate table to asymmetric 2-bit per-64-weight groups (\texttt{Q2\_1\_G64}, 20\,B per 64 weights = 2.50\,bpw, 2.812\,GiB---freeing 2.25\,GiB) and use it \emph{strictly for ranking blocks}. Each 32\,KB block on SSD packs 9 neurons $\times$ 3,456\,B = $[W_{\text{gate}}^{(4)}, W_{\text{up}}^{(4)}, W_{\text{down}}^{(4)}]$ (86 blocks/expert on Qwen3, 5.1\% padding), so SwiGLU compute always uses exact \texttt{Q4\_0} weights.
+
+\subsection{Online Sub-Expert Selection, Cache, and FreeHits}
+For each layer $l$ and router-selected expert $e$, NeuronPager computes gate activations $g_j = \mathrm{SiLU}(W_{\text{gate}}[j] \cdot x)$ in RAM using AVX-512F/F16C kernels. Each 32\,KB block $b$ is scored by the $\alpha$-weighted magnitude of its neurons:
+\begin{equation}
+  S(l, e, b) = \sum_{j \in b} \alpha_{l,e,j} \, |g_j|,
+\end{equation}
+where $\alpha_{l,e,j}$ is a static per-neuron importance weight (computed from calibration norms during conversion, with neurons permuted in descending $\alpha$ order to improve intra-block co-activation). Only the top $\lceil k \cdot B \rceil$ blocks per expert are selected ($k \in (0,1]$).
+
+Selected blocks are looked up in a fixed-size \textbf{Clock-LRU 32\,KB block cache} in RAM. Any cache misses across the active experts of layer $l$ are sorted in \textbf{ascending file-offset order} and fetched in parallel across OpenMP threads using \texttt{O\_DIRECT} \texttt{pread()}, completely bypassing the Linux page cache (0\% OS page-cache duplication) and avoiding kernel reclaim stalls.
+
+\paragraph{Capped FreeHits ($\mathrm{FH}$).}
+Because Clock-LRU retains recently used blocks from prior tokens, some non-top-$k$ blocks of an active expert are already resident in RAM. With \texttt{NP\_FREE\_HITS=1}, NeuronPager includes those cached tail blocks in the SwiGLU sum at \emph{zero extra SSD I/O}, capped at $\mathrm{FH} \times \lceil k \cdot B \rceil$ extra blocks (default $\mathrm{FH}=0.50$) to bound CPU compute and avoid accumulating low-magnitude tail noise.
+
+\subsection{Standalone C99/AVX-512 Engines}
+To eliminate Python/PyTorch attention overhead (which accounted for 60.9\% of decode time in early prototypes), we implemented two standalone C99 + OpenMP + AVX-512 engines sharing \texttt{csrc/neuronpager\_core.c}: \texttt{neuronpager\_qwen3.c} (Grouped-Query Attention, QK-norm, RoPE) and \texttt{neuronpager\_deepseek2.c} (Multi-Head Latent Attention with compressed KV latent $d_c=512$, decoupled YaRN RoPE with $m_{\text{scale}}=0.707$, dense layer 0, and 2 always-active shared experts).
+
+\section{Experimental Setup}
+\paragraph{Hardware.}
+All experiments ran on a single CPU-only Linux host: 8-vCPU Intel Xeon Emerald Rapids (AVX-512F, AVX-512 VNNI, AVX-512 BF16, AMX\_INT8, F16C), 15.0\,GiB physical RAM (\texttt{SwapTotal = 0\,kB}), and a virtualized NVMe SSD (\texttt{/dev/vdb}).
+
+\paragraph{Models.}
+We evaluate two structurally distinct open-weight MoE models quantized to \texttt{Q4\_0} GGUF:
+\begin{itemize}
+  \item \textbf{\texttt{Qwen3-30B-A3B-Instruct-2507}}~\citep{yang2025qwen3}: 30.5B total / 3.3B active parameters, 17.63\,GB GGUF, 48 MoE layers, 128 routed experts (top-8), $H=2048$, $I_{\text{moe}}=768$ (55 blocks/expert in v0.5, 86 in G3).
+  \item \textbf{\texttt{DeepSeek-V2-Lite-Chat}}~\citep{deepseek2024v2}: 15.7B total / 2.4B active parameters, 8.91\,GB GGUF (8.30\,GiB), layer 0 dense ($I=10944$) + 26 MoE layers, 64 routed experts (top-6, unnormalized softmax) + 2 shared experts ($I_{\text{shared}}=2816$), $H=2048$, $I_{\text{moe}}=1408$ (101 blocks/expert; 3.31\,MB/expert, nearly $2\times$ wider than Qwen3).
+\end{itemize}
+
+\paragraph{RAM-Cap Balloon Protocol and Workload.}
+To enforce identical physical RAM budgets across all engines without root cgroup privileges, a child balloon process pins anonymous 4\,KB pages in RAM until \texttt{/proc/meminfo} \texttt{MemAvailable} reaches the target cap, using \texttt{PR\_SET\_PDEATHSIG} for cleanup. We test two proportional caps on each model: \textbf{57\%} (10.1\,GB on Qwen3; 5.1\,GB on DeepSeek) and \textbf{46\%} (8.1\,GB on Qwen3; 4.1\,GB on DeepSeek). Every engine runs 1 full 256-token warmup followed by \textbf{5 distinct prompts} (\texttt{code}, \texttt{math}, \texttt{chat}, \texttt{tech}, \texttt{prose}) $\times$ 256 generated tokens, greedy (\texttt{--temp 0}), 8 threads, in back-to-back same-session runs. SSD read volume is measured via \texttt{/proc/vmstat} \texttt{pgpgin} delta for \texttt{mmap} engines and exact \texttt{O\_DIRECT} byte counters for NeuronPager.
+
+\paragraph{Bug Disclosure and Prior-Run Audit.}
+An initial DeepSeek-V2-Lite benchmark omitted \texttt{-c 512} on \texttt{llama.cpp} and \texttt{Swap-MoE}. Because DeepSeek-V2-Lite advertises \texttt{context\_length = 163840}, \texttt{llama.cpp} defaulted to \texttt{n\_ctx = 23552} ($\approx 6$\,GB KV cache), triggering the Linux OOM killer on the balloon process and allowing both baselines to run uncapped at $\approx 12.9$\,GB RSS (producing invalid preliminary figures of 5.77 and 5.06\,tok/s). Those runs were discarded. All DeepSeek results reported here come from the corrected \texttt{v2} suite with explicit \texttt{-c 512} on every engine and a \texttt{check\_balloon\_alive()} assertion after warmup and every prompt (\texttt{balloon\_alive = True} on all 8 runs). We audited all prior Qwen3-30B JSONs (\texttt{results/baselines/*.json}): Peak RSS stayed strictly inside the cap in every run (9,052--9,754\,MB at 10.1\,GB; 6,801--7,505\,MB at 8.1\,GB) because Qwen3's 4-head GQA KV cache is small.
+
+\paragraph{Excluded Baselines.}
+Five related systems could not be run on this CPU-only Linux host: \texttt{S-MoE}~\citep{smoe} (Apple Silicon Metal/macOS only), \texttt{MoE-Infinity}~\citep{xue2024moeinfinity} (requires CUDA GPU), \texttt{KTransformers}~\citep{chen2025ktransformers} (no pure-CPU attention), \texttt{PowerInfer/SmallThinker}~\citep{song2023powerinfer} (requires \texttt{clang-21}, FP16 re-conversion with transposed \texttt{ffn\_down}, and an extra $\sim$16\,GB bundle exceeding our free-disk floor), and \texttt{FineMoE} (no public source code).
+
+\section{Results}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig_throughput_ssd.pdf}
+  \caption{Same-session RAM-capped decode throughput (top) and SSD read volume (bottom) from raw JSON logs. (a, c) \texttt{DeepSeek-V2-Lite-Chat} (\texttt{results/model2/v2\_*}): NeuronPager \texttt{k=0.60} achieves 3.57$\times$ at 5.1\,GB and 3.09$\times$ at 4.1\,GB by cutting SSD traffic nearly in half. (b, d) \texttt{Qwen3-30B-A3B} (\texttt{results/baselines/}): \texttt{Swap-MoE --expert-streaming} wins at 10.1\,GB (*$n=10$ pooled; G3 $n=5$), while NeuronPager G3 leads at 8.1\,GB (1.25$\times$, 35.5\% less SSD I/O).}
+  \label{fig:perf}
+\end{figure*}
+
+\subsection{DeepSeek-V2-Lite-Chat (5.1 GB and 4.1 GB Caps)}
+Table~\ref{tab:deepseek} and Figure~\ref{fig:perf}(a,c) show the verified \texttt{v2} results on \texttt{DeepSeek-V2-Lite-Chat}. Greedy 16-token generation at $k=1.00$ matched \texttt{llama.cpp} and \texttt{Swap-MoE} 16/16 tokens identically.
+
+\begin{table*}[t]
+\centering
+\small
+\caption{\texttt{DeepSeek-V2-Lite-Chat} (8.91\,GB \texttt{Q4\_0}) same-session verified results (\texttt{-c 512}, $n=5$ prompts $\times$ 256 tokens, \texttt{balloon\_alive=True} on all runs). Source: \texttt{results/model2/v2\_*.json} and \texttt{ppl\_sweep.json}.}
+\label{tab:deepseek}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+RAM Cap & Engine & Decode (tok/s) & Ratio & TTFT (s) & Peak RSS & SSD (MB/tok) & PPL $\Delta$ \\
+\midrule
+\multirow{4}{*}{5.1\,GB (57\%)}
+  & \texttt{llama.cpp mmap --no-repack} & $2.07 \pm 0.13$ & 1.00$\times$ & $5.07 \pm 0.34$ & 4,442\,MB & $385.5 \pm 41.4$ & 0.00\% \\
+  & \texttt{Swap-MoE --expert-streaming} & $2.12 \pm 0.13$ & 1.03$\times$ & $\mathbf{4.60 \pm 0.38}$ & 4,513\,MB & $356.6 \pm 47.9$ & 0.00\% \\
+  & \textbf{NeuronPager $k=0.60, \mathrm{FH}=0.50$} (850\,MB) & $\mathbf{7.37 \pm 0.45}$ & \textbf{3.57$\times$} & $5.24 \pm 1.37$ & \textbf{4,436\,MB} & $184.9 \pm 18.0$ & \textbf{$-$0.09\%} \\
+  & NeuronPager $k=0.50, \mathrm{FH}=0.50$ (850\,MB) & $6.61 \pm 0.45$ & 3.20$\times$ & $5.73 \pm 1.53$ & 4,436\,MB & $\mathbf{147.9 \pm 12.9}$ & $+$2.49\% \\
+\midrule
+\multirow{4}{*}{4.1\,GB (46\%)}
+  & \texttt{llama.cpp mmap --no-repack} & $1.79 \pm 0.07$ & 1.00$\times$ & $5.18 \pm 0.15$ & 3,777\,MB & $488.2 \pm 35.4$ & 0.00\% \\
+  & \texttt{Swap-MoE --expert-streaming} & $1.79 \pm 0.09$ & 1.00$\times$ & $\mathbf{4.82 \pm 0.31}$ & 3,695\,MB & $456.7 \pm 44.6$ & 0.00\% \\
+  & \textbf{NeuronPager $k=0.60, \mathrm{FH}=0.50$} (128\,MB) & $\mathbf{5.53 \pm 0.37}$ & \textbf{3.09$\times$} & $8.13 \pm 2.23$ & 3,610\,MB & $295.8 \pm 0.0$ & \textbf{$-$0.09\%} \\
+  & NeuronPager $k=0.50, \mathrm{FH}=0.50$ (128\,MB) & $2.72 \pm 1.07$ & 1.52$\times$ & $9.02 \pm 2.00$ & \textbf{3,599\,MB} & $\mathbf{246.2 \pm 0.0}$ & $+$2.49\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+At 5.1\,GB ($\approx 57\%$ cap), NeuronPager at $k=0.60, \mathrm{FH}=0.50$ achieves \textbf{7.37 $\pm$ 0.45\,tok/s} (\textbf{3.57$\times$} \texttt{llama.cpp}, \textbf{3.47$\times$} \texttt{Swap-MoE}, winning all 5/5 prompts) at matched Peak RSS (4,436 vs.\ 4,442\,MB) and lossless perplexity ($-0.09\%$). At 4.1\,GB ($\approx 46\%$ cap), it achieves \textbf{5.53 $\pm$ 0.37\,tok/s} (\textbf{3.09$\times$} both baselines, winning 5/5 prompts) even with 0\% cache hit rate at 128\,MB cache. The SSD counters explain why: DeepSeek's wider experts (3.31\,MB each) cause cyclic OS page-cache thrashing in \texttt{mmap} engines (385--488\,MB/tok for \texttt{llama.cpp}, 357--457\,MB/tok for \texttt{Swap-MoE}), whereas NeuronPager's \texttt{O\_DIRECT} ascending-offset sub-expert reads cut SSD traffic by 39--52\% and eliminate kernel page-reclaim stalls.
+
+\paragraph{Failure Mode at 4.1\,GB ($k=0.50$) and NVMe Variance.}
+At 4.1\,GB, \texttt{np\_k50} ran with \texttt{MemAvailable = 4,048\,MB} (40\,MB tighter than \texttt{np\_k60}'s 4,088\,MB) and experienced $\sim 10\times$ spikes in \texttt{t\_attn}, \texttt{t\_shared}, and \texttt{t\_lm\_head} on 4 of 5 prompts because \texttt{mmap}-backed \texttt{non\_expert\_parity.bin} (815\,MiB) suffered kernel reclaim alongside the 2.51\,GiB pinned \texttt{gates\_q4.bin}. At 5.1\,GB, \texttt{np\_k50} read less SSD data (147.9 vs.\ 184.9\,MB/tok) yet ran slightly slower than \texttt{np\_k60} (6.61 vs.\ 7.37\,tok/s) due to virtualized NVMe host bandwidth fluctuation.
+
+\subsection{Qwen3-30B-A3B (10.1 GB and 8.1 GB Caps)}
+Table~\ref{tab:qwen} and Figure~\ref{fig:perf}(b,d) present the same-session head-to-head comparison on \texttt{Qwen3-30B-A3B}. Default \texttt{llama.cpp mmap} (with repack) OOM-killed (\texttt{SIGKILL}) at 10.1\,GB, and \texttt{-lm none} / \texttt{-lm dio} failed allocation (\texttt{rc=1}).
+
+\begin{table*}[t]
+\centering
+\small
+\caption{\texttt{Qwen3-30B-A3B} (17.63\,GB \texttt{Q4\_0}) head-to-head baselines. At 10.1\,GB, top three contenders ran a 2-round counterbalanced pool ($n=10$); others ran Round 1 ($n=5$). Source: \texttt{results/baselines/*.json}.}
+\label{tab:qwen}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+RAM Cap & Engine & $n$ & Decode (tok/s) & Ratio & TTFT (s) & Peak RSS & SSD (MB/tok) \\
+\midrule
+\multirow{4}{*}{10.1\,GB (57\%)}
+  & \texttt{llama.cpp mmap --no-repack} & 10 & $7.44 \pm 2.06$ & 1.00$\times$ & $5.54 \pm 0.58$ & 9,754\,MB & $141.5 \pm 27.0$ \\
+  & \textbf{\texttt{Swap-MoE --expert-streaming}} & 10 & $\mathbf{8.09 \pm 1.90}$ & \textbf{1.09$\times$} & $\mathbf{3.95 \pm 0.75}$ & 9,567\,MB & $71.1 \pm 25.4$ \\
+  & NeuronPager v0.5 ($k=0.50$, 2,400\,MB) & 10 & $6.34 \pm 1.62$ & 0.85$\times$ & $5.95 \pm 1.52$ & 9,615\,MB & $\mathbf{61.7 \pm 14.4}$ \\
+  & NeuronPager G3 (Q2 sel, 4,400\,MB) & 5 & $6.49 \pm 0.97$ & 0.88$\times$ & $7.89 \pm 2.00$ & \textbf{9,311\,MB} & $76.0 \pm 23.8$ \\
+\midrule
+\multirow{5}{*}{8.1\,GB (46\%)}
+  & \texttt{llama.cpp mmap --no-repack} & 5 & $3.06 \pm 0.81$ & 1.00$\times$ & $8.38 \pm 1.56$ & 7,505\,MB & $260.3 \pm 53.0$ \\
+  & \textbf{NeuronPager G3 (Q2 sel, 2,600\,MB)} & 5 & $\mathbf{3.83 \pm 0.44}$ & \textbf{1.25$\times$} & $13.18 \pm 3.95$ & 7,452\,MB & $\mathbf{167.8 \pm 28.3}$ \\
+  & NeuronPager v0.5 ($k=0.50$, 300\,MB) & 5 & $3.74 \pm 0.19$ & 1.22$\times$ & $10.32 \pm 2.86$ & 7,460\,MB & $329.8 \pm 0.0$ \\
+  & \texttt{Swap-MoE --expert-keep-recent 12} & 5 & $3.09 \pm 0.70$ & 1.01$\times$ & $\mathbf{5.93 \pm 0.83}$ & 7,245\,MB & $189.8 \pm 53.9$ \\
+  & \texttt{Swap-MoE --expert-streaming} & 5 & $2.23 \pm 1.37$ & 0.73$\times$ & $15.28 \pm 10.21$ & 7,342\,MB & $190.5 \pm 59.1$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\paragraph{10.1\,GB Loss (Honest Negative).}
+At 10.1\,GB, \textbf{\texttt{Swap-MoE --expert-streaming} wins cleanly} (8.09\,tok/s, \textbf{1.09$\times$} \texttt{llama.cpp}, 3.95\,s TTFT, lossless), while NeuronPager v0.5 drops to \textbf{0.85$\times$} across the counterbalanced 2-round pool (Round 1: 7.59\,tok/s [1.03$\times$]; Round 2: 5.09\,tok/s [0.68$\times$] despite identical 81.2\% hit rate and 62.1\,MB/tok SSD volume). When most hot experts fit in OS page cache, synchronous \texttt{O\_DIRECT} reads suffer more from virtualized NVMe latency jitter than buffered \texttt{mmap}, and \texttt{Swap-MoE} retains \texttt{llama.cpp}'s fast batched prefill and \texttt{Q4\_0} attention.
+
+\paragraph{8.1\,GB Reversal and Missed 1.5$\times$ Target.}
+Under tighter RAM pressure (8.1\,GB, $\approx 46\%$ of model size), \texttt{Swap-MoE --expert-streaming} collapses to 2.23\,tok/s (0.73$\times$), and \textbf{NeuronPager G3 leads all engines at 3.83 $\pm$ 0.44\,tok/s (1.25$\times$ \texttt{llama.cpp})}, beating \texttt{llama.cpp} on all 5 prompts while cutting SSD traffic by 35.5\% (167.8 vs.\ 260.3\,MB/tok). However, in both this suite (1.25$\times$) and the dedicated v0.6 two-repeat suite (3.65 vs.\ 3.09\,tok/s = \textbf{1.18$\times$}), G3 \textbf{did not meet our $\ge 1.5\times$ target} on Qwen3-30B: moving \texttt{Q4\_0} \texttt{W\_gate} onto SSD expands each expert from 55 to 86 blocks ($+56.4\%$), so 31.6\% of G3's SSD read volume goes to re-reading \texttt{W\_gate}.
+
+\subsection{Quality Evaluation: Perplexity, MMLU, and GSM8K}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig_quality.pdf}
+  \caption{(a) \texttt{DeepSeek-V2-Lite-Chat} WikiText-2 perplexity (4$\times$256 tokens) vs.\ keep ratio $k$; $k=0.60, \mathrm{FH}=0.50$ is lossless (9.819 vs.\ 9.827). (b) \texttt{Qwen3-30B-A3B} downstream accuracy on MMLU ($N=228$) and GSM8K ($N=100$) with 95\% Wilson CIs; all pruned NeuronPager configs match \texttt{llama.cpp} Q4\_0 within $[-1.32, +0.44]$\,pp ($p \ge 0.629$).}
+  \label{fig:quality}
+\end{figure*}
+
+\paragraph{WikiText-2 Perplexity.}
+On \texttt{DeepSeek-V2-Lite-Chat} (4 chunks $\times$ 256 tokens, \texttt{wikitext2\_test\_eval.txt}~\citep{merity2016pointer}; Figure~\ref{fig:quality}a), \texttt{llama.cpp} scores 9.8269 and NeuronPager $k=1.00$ scores 9.8596 ($+0.33\%$). Pruning to $k=0.50$ raises PPL by $+2.01\%$ ($\mathrm{FH}=0$) to $+2.49\%$ ($\mathrm{FH}=0.50$), and $k=0.40$ degrades PPL by $+7.72\%$ (10.5854). Raising $k$ to \textbf{0.60 with $\mathrm{FH}=0.50$} restores lossless quality at \textbf{9.8185 ($-0.09\%$)}, showing that models with fewer, wider experts require a slightly higher keep ratio than Qwen3-30B ($k=0.50$: $+0.82\%$ to $+1.32\%$ PPL on 2K-token WikiText-2; G3 $k=0.50$: $+1.88\%$).
+
+\paragraph{Downstream MMLU and GSM8K.}
+On \texttt{Qwen3-30B-A3B}, we evaluated 0-shot MMLU~\citep{hendrycks2020mmlu} (228 questions stratified across all 57 subjects, 4 per subject, seed 0) and greedy instruct GSM8K~\citep{cobbe2021gsm8k} (100 questions, seed 0, \texttt{max\_new\_tokens=320}) in Table~\ref{tab:evals} and Figure~\ref{fig:quality}(b). Every pruned NeuronPager configuration matches full \texttt{llama.cpp} Q4\_0 with no statistically significant degradation (all exact two-sided McNemar $p \ge 0.629$). Notably, NeuronPager v0.5 (10\,GB, $k=0.50, \mathrm{FH}=0.50$) matches \texttt{llama.cpp} point-for-point on both MMLU (173/228 = 75.88\%, $+0.00$\,pp) and GSM8K (95/100 = 95.00\%, 0 discordant pairs).
+
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{\texttt{Qwen3-30B-A3B} downstream accuracy (seed 0). Paired $\Delta$ and exact McNemar $p$ vs.\ \texttt{llama.cpp} Q4\_0. Source: \texttt{results/evals/paired\_summary.json}.}
+\label{tab:evals}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Config & MMLU (228) & $\Delta$ ($p$) & GSM8K (100) & $\Delta$ ($p$) \\
+\midrule
+\texttt{llama.cpp} Q4\_0 & 75.88\% & ref & 95.00\% & ref \\
+NP v0.5 10\,GB & 75.88\% & $+0.00$ (1.00) & 95.00\% & $+0.00$ (1.00) \\
+NP v0.5 8\,GB & 74.56\% & $-1.32$ (0.63) & 95.00\% & $+0.00$ (1.00) \\
+NP G3 8\,GB & 76.32\% & $+0.44$ (1.00) & 94.00\% & $-1.00$ (1.00) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Negative Ablations}
+\paragraph{Direct 2-Bit Gate in SwiGLU Compute.}
+Quantizing \texttt{W\_gate} to 3.00\,bpw (\texttt{Q2\_1\_G32}) preserved block ranking (Pearson $r=0.9757$, top-50\% recall 94.68\%), yet using it directly in $\mathrm{SiLU}(W_{\text{gate}} \cdot x)$ degraded 2K-token WikiText-2 PPL at $k=1.00$ from 9.2420 to \textbf{10.5373 ($+14.02\%$)}, directly motivating G3's separation of 2-bit selection from 4-bit SSD compute (which restored $k=1.00$ parity to 9.2420, 0.00\% $\Delta$).
+
+\paragraph{Domain-Aware Cache Pre-Warming.}
+Preloading domain-specific hot blocks (\texttt{code}, \texttt{math}, \texttt{chat}, \texttt{legal}, \texttt{medical}) before prompt execution did \emph{not} improve decode throughput or hit rate at either 10.1\,GB (9.69 vs.\ 10.06\,tok/s cold) or 8.1\,GB (5.59 vs.\ 5.73\,tok/s cold). Because a 30-token prefill touches $\sim$405\,MB of blocks per token at $k=0.60$, prompt prefill naturally warms (and at small cache sizes, overwrites) Clock-LRU before decode begins.
+
+\section{Limitations and Future Work}
+\begin{itemize}
+  \item \textbf{Slower TTFT from Unbatched Prefill:} NeuronPager prefills prompts one token at a time, causing slower TTFT than \texttt{llama.cpp} and \texttt{Swap-MoE} (8.13 vs.\ 4.82--5.18\,s on DeepSeek at 4.1\,GB; 13.18 vs.\ 5.93--8.38\,s on Qwen3 at 8.1\,GB). Grouping active blocks across prompt tokens before issuing \texttt{O\_DIRECT} reads is the highest-impact engineering improvement.
+  \item \textbf{Resident Gate Pressure at Extreme Caps:} Pinning 2.51\,GiB of Q4 gates on DeepSeek-V2-Lite left only 128\,MB for block caching at 4.1\,GB and exposed \texttt{mmap}-backed non-expert weights to reclaim in \texttt{np\_k50}. Applying G3 or adaptive gate compression to DeepSeek-V2 is left to future work.
+  \item \textbf{Model-Dependent Keep Ratio:} Lossless quality required $k=0.60$ on DeepSeek-V2-Lite vs.\ $k=0.50$ on Qwen3-30B-A3B.
+  \item \textbf{Evaluation Scope:} Models $\ge 100$B parameters (60--130+\,GB) could not be tested due to local disk space limits. MMLU (228q) and GSM8K (100q) used single-seed subsets (paired 95\% CIs $\approx \pm 2.7$--$4.9$\,pp), and GSM8K ran in non-thinking mode ($\le 320$ tokens). Virtualized NVMe latency variance affected single-session repeatability.
+  \item \textbf{Future Directions:} Batched prefill, asynchronous Linux \texttt{io\_uring} submission queues, 100B+ MoE validation (e.g., DeepSeek-V3/R1 or Qwen3-235B) on dedicated local NVMe, and integrating \texttt{.npg} as a storage backend inside \texttt{llama.cpp}.
+\end{itemize}
+
+\section{Conclusion}
+NeuronPager demonstrates that sub-expert 32\,KB \texttt{O\_DIRECT} SSD paging is not a universal win when an MoE model's active working set fits comfortably in OS page cache (where \texttt{Swap-MoE --expert-streaming} wins at 1.09$\times$ vs.\ NeuronPager's 0.85$\times$ on Qwen3-30B at 10.1\,GB), but delivers substantial, lossless decode speedups once physical RAM pressure induces \texttt{mmap} thrashing---especially on wider-expert MoE architectures, reaching \textbf{3.57$\times$} (57\% RAM) and \textbf{3.09$\times$} (46\% RAM) at $-0.09\%$ WikiText-2 PPL on \texttt{DeepSeek-V2-Lite-Chat}, and \textbf{1.25$\times$} at 46\% RAM on \texttt{Qwen3-30B-A3B} with intact MMLU and GSM8K accuracy. All code, converters, benchmark harnesses, and raw JSON logs are publicly available under Apache-2.0 at \url{https://github.com/sushovan-gh/neuronpager}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
